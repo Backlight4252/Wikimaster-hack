@@ -140,6 +140,11 @@ def connect_db():
     if "is_shiny" not in _cols:
         db.execute("ALTER TABLE sales_cache ADD COLUMN is_shiny INTEGER NOT NULL DEFAULT 0")
         db.commit()
+    if "source" not in _cols:
+        db.execute("ALTER TABLE sales_cache ADD COLUMN source TEXT")
+        db.commit()
+    db.execute("UPDATE sales_cache SET source='live' WHERE source IS NULL")
+    db.commit()
     _req = {
         "auction_id": "TEXT", "card_id": "TEXT", "seller_id": "TEXT", "rarity": "TEXT",
         "is_shiny": "INTEGER", "base_amount": "REAL", "last_bid": "REAL",

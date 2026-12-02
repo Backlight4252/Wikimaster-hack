@@ -66,7 +66,7 @@ def settle_if_done(db, a):
     if not price or not a.get("settled_at"):
         return
     db.execute("""INSERT OR IGNORE INTO sales_cache(sale_id, card_id, final_price, settled_at,
-        rarity, is_shiny, fetched_at) VALUES(?,?,?,?,?,?,?)""",
+        rarity, is_shiny, fetched_at, source) VALUES(?,?,?,?,?,?,?,'live')""",
         (a.get("id"), a.get("card_id"), price, a.get("settled_at"),
          a.get("snapshot_rarity") or a.get("rarity"), int(bool(a.get("is_shiny"))), now_iso()))
     db.commit()

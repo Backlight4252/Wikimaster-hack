@@ -12,11 +12,16 @@ FR_TZ = timezone(timedelta(hours=1))  # hiver ; l'ete ce sera +2
 
 def main():
     db = sqlite3.connect(DB)
+    cols = [c[1] for c in db.execute("PRAGMA table_info(sales_cache)")]
+    filtre = "AND source='live'" if "source" in cols else ""
     rows = db.execute("SELECT final_price, settled_at, rarity FROM sales_cache "
-                      "WHERE settled_at IS NOT NULL AND final_price IS NOT NULL").fetchall()
+                      "WHERE settled_at IS NOT NULL AND final_price IS NOT NULL "
+                      + filtre).fetchall()
     db.close()
     if not rows:
-        print("Aucune vente dans sales_cache.")
+        print("Aucune vente LIVE dans sales_cache (les ventes de la sonde price-history")
+        print("sont exclues : leurs horaires sont artificiels, fixes a 12h UTC).")
+        print("Relance analyse_marche.py : il alimente les ventes live a chaque scan.")
         return
     utc = defaultdict(lambda: [0, 0.0])
     fr = defaultdict(int)
@@ -35,7 +40,8 @@ def main():
         if rarity:
             rar[rarity][h] += 1
     total = sum(v[0] for v in utc.values())
-    print("=== ANALYSE HORAIRE DES VENTES (" + str(total) + " ventes) ===")
+    print("=== ANALYSE HORAIRE DES VENTES (" + str(total) + " ventes LIVE uniquement) ===")
+    print("(exclut les ventes de la sonde price-history, horaires artificiels)")
     print("")
     print(" heure UTC | ventes | % | prix moyen | graphique")
     mx = max(v[0] for v in utc.values()) or 1
