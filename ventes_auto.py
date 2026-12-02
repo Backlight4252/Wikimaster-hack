@@ -247,13 +247,16 @@ def monitor_listings(db, session):
 
 
 def list_card(session, db, card_id: str, base_price: float, duration_min: int = DURATION_MIN):
+    if card_id not in owned_ids(session):
+        log("listing_skip", card=card_id[:8], note="carte non possedee (garde), pas de POST")
+        return {"__error__": "not_owned", "error": "carte non possedee"}
     if duration_min not in DURATIONS_ALLOWED:
         duration_min = min(DURATIONS_ALLOWED, key=lambda d: abs(d - duration_min))
     base = max(1, int(round(base_price)))
     payload = {"card_id": card_id, "base_amount": base, "duration_minutes": duration_min}
     res = api_post(session, "/api/marketplace", payload)
     if res and not res.get("__error__") and not (res.get("id") or res.get("auction_id")):
-        log("listing_rejected", detail=str(res)[:160])
+        log("listing_rejected", card=card_id[:8], status=res.get("status"), detail=str(res)[:160])
         res = dict(res)
         res["__error__"] = res.get("error") or "post_rejected"
     if res and not res.get("__error__"):
