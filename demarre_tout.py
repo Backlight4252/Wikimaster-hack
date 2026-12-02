@@ -1,6 +1,6 @@
 """Lanceur WikiMasters : tout en arriere-plan, PC maintenu eveille.
 Double-clic sur le raccourci du bureau. Arret : python arrete_tout.py
-Logs : lanceur.log, analyse_marche.log, packs_auto.log, ventes_auto.log, sniper.log, tresorie.log, *_chaine.log"""
+Logs : lanceur.log, analyse_marche.log, packs_auto.log, ventes_auto.log, sniper.log, tresorie.log, analyse_horaire.log, *_chaine.log"""
 import ctypes
 import os
 import subprocess
@@ -15,7 +15,7 @@ sys.stderr = sys.stdout
 ROBOTS = ("analyse_marche.py", "packs_auto.py", "ventes_auto.py",
           "sniper.py", "tresorie.py", "panneau.py")
 CHAINE = ("refresh_cookie.py", "historique_prix.py", "sales_from_history.py",
-          "entrainer_modele.py", "flip_scan.py")
+          "entrainer_modele.py", "flip_scan.py", "analyse_horaire.py")
 MAX_CRASH = 3
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
