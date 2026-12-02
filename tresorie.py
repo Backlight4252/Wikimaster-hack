@@ -10,7 +10,7 @@ import transferts
 from wiki_api import ALLOW_WRITES, ENV, instance_unique, make_session
 
 RESERVE = int(ENV.get("TRANSFERT_RESERVE", "100"))
-LOOP_EVERY = 10 * 60
+LOOP_EVERY = 4 * 60
 
 
 def log(event, **kw):
