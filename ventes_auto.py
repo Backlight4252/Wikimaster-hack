@@ -108,6 +108,9 @@ def candidates(db, session, blacklist):
     return out
 
 
+_FILE_PLEINE_TS = [0.0]
+
+
 def sales_tick(db, session):
     blacklist = load_blacklist()
     db.execute("DELETE FROM proposals WHERE status='pending' AND card_id IN "
@@ -159,7 +162,9 @@ def sales_tick(db, session):
 
     for s, est, card, pot in scored:
         if db.execute("SELECT COUNT(*) FROM proposals WHERE status='pending'").fetchone()[0] >= FILE_MAX:
-            log("sales_tick", note="file pleine (" + str(FILE_MAX) + "), le reste attend")
+            if time.time() - _FILE_PLEINE_TS[0] > 600:
+                _FILE_PLEINE_TS[0] = time.time()
+                log("sales_tick", note="file pleine (" + str(FILE_MAX) + "), le reste attend")
             break
         rarity = card.get("rarity", "C")
         price = compute_base_price(db, est, rarity)

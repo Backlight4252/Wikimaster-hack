@@ -161,21 +161,23 @@ def compute_state():
     st["listings"] = db.execute("""SELECT card_id, base_price, duration_min, listed_at FROM listings
         WHERE status='active'""").fetchall()
     db.close()
-    logs = []
+    entries = []
     for line in tail(os.path.join(BASE, "log.jsonl"), 300):
         try:
             e = json.loads(line)
         except Exception:
             continue
-        logs.append(e)
-    logs.reverse()
+        entries.append((line, e))
+    entries.reverse()
+    parsed = [e for _, e in entries]
     st["logs"] = [{"ts": e.get("ts", "")[11:19], "event": e.get("event"),
-                   "trad": trad_event(e.get("event", "")), "raw": line[:220]} for e in logs[:120]]
+                   "trad": trad_event(e.get("event", "")), "raw": line[:220]}
+                  for line, e in entries[:120]]
     st["notifs"] = [{"ts": e.get("ts", "")[11:19], "msg": str(e.get("msg", "")), "type": e.get("type", "")}
-                    for e in logs if e.get("event") == "notification"][:30]
+                    for e in parsed if e.get("event") == "notification"][:30]
     st["opps"] = [{"event": e.get("event"), "msg": " ".join(str(v) for k, v in e.items()
                    if k not in ("ts", "event"))[:150]}
-                  for e in logs if e.get("event") in ("snipe_candidate", "flip_opportunity")][:10]
+                  for e in parsed if e.get("event") in ("snipe_candidate", "flip_opportunity")][:10]
     import glob
     robots = []
     for f in sorted(glob.glob(os.path.join(BASE, "*.log"))):
@@ -190,7 +192,7 @@ def compute_state():
         pass
     st["vu_at"] = vu.get("closed_at")
     st["human_check"] = any("human" in str(e.get("event", "")) or
-                            "human" in str(e.get("msg", "")) for e in logs[:60])
+                            "human" in str(e.get("msg", "")) for e in parsed[:60])
     return st
 
 
