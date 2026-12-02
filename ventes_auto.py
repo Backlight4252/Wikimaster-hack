@@ -6,6 +6,7 @@ DRY_RUN (defaut) : propose les ventes sans rien lister.
 AUTO_LISTE=1 dans .env : l algo liste lui-meme les meilleures cartes des que
 un slot est libre (meme pricing, meme blacklist, meme anti-doublon) ; les
 propositions passent alors directement en statut listed, sans attente de ok."""
+import os
 import random
 import sys
 import time
@@ -160,6 +161,13 @@ _HUMAN_TS = [0.0]
 HUMAN_PAUSE = 45 * 60   # pause apres un 403 human_verification_required (captcha site)
 
 
+def captcha_resolu_ts():
+    try:
+        return os.path.getmtime("captcha_resolu.flag")
+    except OSError:
+        return 0.0
+
+
 def sales_tick(db, session):
     blacklist = load_blacklist()
     db.execute("DELETE FROM proposals WHERE status='pending' AND card_id IN "
@@ -167,6 +175,9 @@ def sales_tick(db, session):
     db.execute("DELETE FROM proposals WHERE status='pending' AND card_id IN "
                "(SELECT card_id FROM listings WHERE status='active')")
     db.commit()
+    if _HUMAN_TS[0] and captcha_resolu_ts() > _HUMAN_TS[0]:
+        _HUMAN_TS[0] = 0.0
+        log("captcha_resolu", note="confirmation panneau : reprise des mises en vente")
     if AUTO_LISTE:
         n_auto = db.execute("UPDATE proposals SET status='accepted' WHERE id IN "
                             "(SELECT id FROM proposals WHERE status='pending' ORDER BY score DESC LIMIT ?)",

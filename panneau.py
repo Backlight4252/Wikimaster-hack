@@ -481,6 +481,11 @@ def do_action(q):
             return {"ok": "annulee" if r.status_code == 200 else "refus (" + str(r.status_code) + ")"}
         except Exception as e:
             return {"err": str(e)[:100]}
+    if typ == "captcha_ok":
+        with open(os.path.join(BASE, "captcha_resolu.flag"), "w", encoding="utf-8") as f:
+            f.write(now_iso() + "\n")
+        log("panneau_action", action="captcha_resolu")
+        return {"ok": "confirmé : les mises en vente reprennent au prochain tick du robot"}
     if typ == "vu":
         db = connect_db()
         _ensure(db)
@@ -651,6 +656,10 @@ background:rgba(255,255,255,.045);border:1px solid var(--line)}
 background:linear-gradient(135deg,rgba(255,93,93,.16),rgba(255,93,93,.07));border:1px solid rgba(255,93,93,.4);
 box-shadow:0 8px 30px rgba(255,93,93,.12)}
 .banner b{color:#ffb3b3}
+.banner.captcha{cursor:pointer;animation:pulseCap 1.6s ease-in-out infinite}
+.banner.captcha:hover{border-color:rgba(255,93,93,.7)}
+.banner .btn{white-space:nowrap}
+@keyframes pulseCap{0%,100%{box-shadow:0 8px 30px rgba(255,93,93,.12)}50%{box-shadow:0 8px 40px rgba(255,93,93,.38)}}
 .banner span{color:var(--mut);font-size:13px}
 .banner a{color:#fff;font-weight:700;text-decoration:underline;text-underline-offset:3px;margin-left:auto;white-space:nowrap}
 .hero{display:flex;gap:26px;align-items:center;justify-content:space-between;padding:24px 28px;margin-bottom:16px;flex-wrap:wrap}
@@ -867,7 +876,7 @@ let top='<div class="top"><div><h2>'+TITRE[tab]+'</h2><div class="sub">'+S.robot
 '<div class="pills"><div class="pill2 rr"><div class="l">wb réels</div><div class="v">'+n(S.balance)+'</div></div>'+
 '<div class="pill2 or"><div class="l">estimé</div><div class="v">'+n(S.portfolio.total)+'</div></div>'+
 '<div class="pill2"><div class="l">cartes</div><div class="v">'+n(S.portfolio.n_cards)+'</div></div></div></div>';
-let human=S.human_check?'<div class="banner"><b>⚠ Vérification humaine requise</b><span>Le site demande un captcha (détectée à '+S.human_check+') — complète-le dans Firefox puis relance les robots si besoin.</span><a href="https://www.wiki-masters.com/" target="_blank">Ouvrir wiki-masters.com ↗</a></div>':'';
+let human=S.human_check?'<div class="banner captcha" onclick="window.open(&quot;https://www.wiki-masters.com/marketplace&quot;,&quot;_blank&quot;)" title="Cliquer pour ouvrir le site"><b>⚠ Vérification humaine requise</b><span>Le site bloque les mises en vente (détectée à '+S.human_check+') — clique pour le résoudre, les ventes reprennent seules.</span><a class="btn gh" href="https://www.wiki-masters.com/marketplace" target="_blank" onclick="event.stopPropagation()">Résoudre maintenant ↗</a><button class="btn" onclick="captchaOk(event)">C’est résolu ✓</button></div>':'';
 if(tab=='port'){
 m.innerHTML=top+human+hero()+
 '<div class="sparkwrap glass"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;color:var(--mut);margin-bottom:8px">Évolution (30 derniers jours)</div><canvas id="spark"></canvas></div>'+
@@ -929,6 +938,7 @@ grp('Chaîne 6 h','relancés toutes les 6 h par le lanceur : cookie, historique 
 grp('Système','le lanceur supervise tout (watchdog ×3, rotation des logs)',S.robots.filter(r=>r.type=='systeme'))+
 '<div class="note">▶ démarrer · ⏹ arrêter (double clic = confirmer) · ↻ redémarrer · 📄 affiche le log sous le robot. Pastille verte = activité il y a moins de 15 min — la chaîne 6 h est normale à « inactif » entre deux passages.</div>'}
 }
+function captchaOk(ev){ev.stopPropagation();post('/api/action',{type:'captcha_ok'}).then(()=>load())}
 function sysAct(btn,type,id){arm(btn,()=>post('/api/action',{type:type,id:id}).then(j=>{
 if(j.err)alert(j.err);else if(j.ok&&j.cartes)alert(j.ok+' : '+j.cartes.join(' | '))}))}
 async function fiche(id){
