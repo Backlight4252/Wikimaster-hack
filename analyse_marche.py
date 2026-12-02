@@ -180,9 +180,11 @@ def potential_score(pv, q, rarity, shiny, liq, trend):
     return round(100 * (0.30 * pv_score + 0.20 * q_s + 0.20 * r + 0.20 * liq + 0.10 * trend), 1)
 
 
-def decide(est, copies, potential, trend, liq):
+def decide(est, conf, copies, potential, trend, liq):
     if est is None:
         return "hold", "no-data"
+    if conf < MIN_CONFIDENCE:
+        return "hold", "low-confidence"
     if est >= SELL_THRESHOLD and copies > 1:
         return "sell", "duplicate"
     if est >= SELL_THRESHOLD and potential >= 70 and trend >= 0.55:
@@ -225,7 +227,7 @@ def refresh_collection(db, session):
         liq = rarity_liquidity(db, rarity, shiny)
         trend = rarity_trend(db, rarity, shiny)
         pot = potential_score(c.get("pageviews"), c.get("q_score"), rarity, shiny, liq, trend)
-        rec, reason = decide(est["estimate"], copies, pot, trend, liq)
+        rec, reason = decide(est["estimate"], est["confidence"], copies, pot, trend, liq)
         row = db.execute("SELECT first_seen, est_first FROM collection_analytics WHERE card_id=?",
                          (cid,)).fetchone()
         first_seen = row[0] if row else now_iso()

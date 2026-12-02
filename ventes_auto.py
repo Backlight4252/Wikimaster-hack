@@ -21,6 +21,7 @@ LOOP_EVERY = 4 * 60
 LOOP_JITTER = 60
 LISTING_READY = True
 VUS = set()
+REPRICE_VUS = set()
 
 
 DURATIONS_ALLOWED = (10, 30, 60, 180, 360, 720)
@@ -157,9 +158,11 @@ def monitor_listings(db, session):
     """Nos encheres actives : si pas d'offre a mi-duree, un seul reprice de -5%."""
     rows = db.execute("""SELECT auction_id, card_id, listed_at, base_price, duration_min,
         repriced FROM listings WHERE status='active'""").fetchall()
+    if not rows:
+        return
+    d = api_get(session, "/api/marketplace", params={"page": 0, "sort": "ending_soon", "limit": 30})
+    auctions = {a.get("id"): a for a in (d or {}).get("auctions", [])}
     for aid, card_id, listed_at, base, dur, repriced in rows:
-        d = api_get(session, "/api/marketplace", params={"page": 0, "sort": "ending_soon", "limit": 30})
-        auctions = {a.get("id"): a for a in (d or {}).get("auctions", [])}
         a = auctions.get(aid)
         if a is None:
             continue
@@ -173,7 +176,8 @@ def monitor_listings(db, session):
         start = parse_iso(a.get("created_at") or listed_at)
         now = datetime.now(timezone.utc)
         if end and start and not repriced and a.get("current_bid") is None:
-            if now >= start + (end - start) / 2:
+            if now >= start + (end - start) / 2 and aid not in REPRICE_VUS:
+                REPRICE_VUS.add(aid)
                 log("reprice_due", auction=aid[:8], note="pas d'offre a mi-duree")
                 # POST /api/marketplace/{id}/reprice : payload a confirmer aussi
 
