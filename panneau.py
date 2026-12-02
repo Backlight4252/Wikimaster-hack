@@ -210,6 +210,7 @@ def _ensure(db):
     db.execute("CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT, title TEXT, rarity TEXT, est REAL, conf REAL, base_price REAL, duration_min INTEGER, score REAL, proposed_at TEXT, status TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS collection_value_history(snapshot_date TEXT PRIMARY KEY, total REAL, n_cards INTEGER)")
     db.execute("CREATE TABLE IF NOT EXISTS ventes_site(nid TEXT PRIMARY KEY, titre TEXT, prix REAL, ts TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS flux_wb(nid TEXT PRIMARY KEY, type_n TEXT, titre TEXT, montant REAL, ts TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS collection_analytics(card_id TEXT PRIMARY KEY, title TEXT, rarity TEXT, is_shiny INTEGER, q_score REAL, pageviews INTEGER, copies INTEGER, est_now REAL, potential REAL, recommendation TEXT)")
     cols = {r[1] for r in db.execute("PRAGMA table_info(proposals)").fetchall()}
     if "final_price" not in cols:
@@ -293,13 +294,14 @@ def _sync_ventes_site(db):
         nouveau = f.read()
         _VENTES_F["pos"] = f.tell()
     for line in nouveau.splitlines():
-        if "marketplace_auction_sold" not in line:
+        if "marketplace_auction_sold" not in line and "marketplace_auction_won" not in line:
             continue
         try:
             e = json.loads(line)
         except Exception:
             continue
-        if e.get("type") != "marketplace_auction_sold":
+        type_n = e.get("type")
+        if type_n not in ("marketplace_auction_sold", "marketplace_auction_won"):
             continue
         msg = str(e.get("msg") or "")
         m = re.search(chr(171) + r"\s*(.+?)\s*" + chr(187), msg)
@@ -314,14 +316,18 @@ def _sync_ventes_site(db):
             continue
         ts = e.get("ts") or now_iso()
         nid = str(e.get("id") or (titre + "@" + ts))
-        db.execute("INSERT OR IGNORE INTO ventes_site(nid, titre, prix, ts) VALUES(?,?,?,?)",
-                   (nid, titre, prix, ts))
-        db.execute("""UPDATE proposals SET status='sold', final_price=?, sold_at=?
-                      WHERE title=? AND status IN ('expiree','listed','accepted')""",
-                   (prix, ts, titre))
-        db.execute("""UPDATE proposals SET final_price=?, sold_at=?
-                      WHERE title=? AND status='sold' AND final_price IS NULL""",
-                   (prix, ts, titre))
+        if type_n == "marketplace_auction_sold":
+            db.execute("INSERT OR IGNORE INTO ventes_site(nid, titre, prix, ts) VALUES(?,?,?,?)",
+                       (nid, titre, prix, ts))
+            db.execute("""UPDATE proposals SET status='sold', final_price=?, sold_at=?
+                          WHERE title=? AND status IN ('expiree','listed','accepted')""",
+                       (prix, ts, titre))
+            db.execute("""UPDATE proposals SET final_price=?, sold_at=?
+                          WHERE title=? AND status='sold' AND final_price IS NULL""",
+                       (prix, ts, titre))
+        db.execute("INSERT OR IGNORE INTO flux_wb(nid, type_n, titre, montant, ts) VALUES(?,?,?,?,?)",
+                   (nid, "vente" if type_n == "marketplace_auction_sold" else "achat",
+                    titre, prix, ts))
     db.commit()
 
 
@@ -338,6 +344,19 @@ def compute_state():
     st["allow_writes"] = ALLOW_WRITES
     _graphe_point(db)
     _sync_ventes_site(db)
+    achats_par_titre = {}
+    for titre_a, montant_a in db.execute(
+            "SELECT titre, montant FROM flux_wb WHERE type_n='achat' ORDER BY ts"):
+        achats_par_titre.setdefault(titre_a, []).append(montant_a)
+    gain_realise = 0.0
+    for titre_v, montant_v in db.execute(
+            "SELECT titre, montant FROM flux_wb WHERE type_n='vente' ORDER BY ts"):
+        file_a = achats_par_titre.get(titre_v)
+        if file_a:
+            gain_realise += montant_v - file_a.pop(0)
+        else:
+            gain_realise += montant_v
+    st["gain_realise"] = round(gain_realise, 1)
     hist = db.execute("SELECT snapshot_date, total, n_cards FROM collection_value_history "
                       "ORDER BY snapshot_date DESC LIMIT 60").fetchall()
     st["portfolio"] = {"hist": hist[::-1], "total": hist[0][1] if hist else None,
@@ -973,7 +992,7 @@ return '<div class="hero glass"><div><div class="lab">Valeur estimée du portefe
 '<div class="big">'+n(S.portfolio.total)+' wb</div>'+
 (d==null?'':'<div class="delta '+(d>=0?'up':'dn')+'">'+(d>=0?'▲ +':'▼ ')+n(Math.round(d))+' wb <span class="when">depuis ton dernier « marquer comme vu » ('+h(ecart())+')</span></div>')+
 '</div><div style="text-align:right"><button class="btn gh" onclick="post(&quot;/api/action&quot;,{type:&quot;vu&quot;}).then(load)">Marquer comme vu</button>'+
-'<div class="note">Clique pour figer la valeur actuelle : le delta mesure ensuite ton gain/perte depuis ce point (imédiat, sans confirmation).</div></div></div>'}
+'<div class="note">Clique pour figer la valeur actuelle : le delta mesure ensuite ton gain/perte depuis ce point (imédiat, sans confirmation).</div>'+\n'<div class=\"note\" style=\"margin-top:4px\">Gain r\u00e9alis\u00e9 (reventes - achats, pertes incluses ; cartes de paquets comptent au prix de vente entier) : <b style=\"color:'+(S.gain_realise>=0?'var(--acc2)':'#ff9d9d')+'\">'+(S.gain_realise>=0?'+':'')+n(S.gain_realise)+' wb</b></div></div></div>'}
 function render(){
 if(!S)return;$('#nav').style.display='flex';$('#main').style.display='block';$('#login').style.display='none';
 $('#bval').textContent=S.pending.length;$('#bacc').textContent=S.accepted.length;$('#bven').textContent=S.listings.length;
