@@ -30,6 +30,8 @@ LOOP_JITTER = 30
 BID_OK = ENV.get("SNIPER_BID_OK", "1") == "1"
 _DORMANT_TS = [0.0]
 _VIDE_TS = [0.0]
+_VUS = set()
+DELAI_MIN_S = 20
 
 
 def log(event, **kw):
@@ -64,7 +66,8 @@ def scan_finissantes(session):
             end = parse_iso(a.get("end_at") or "")
             if end and end.tzinfo is None:
                 end = end.replace(tzinfo=timezone.utc)
-            if not end or end <= now or end > now + timedelta(minutes=SNIPER_FIN_MIN):
+            if not end or end <= now + timedelta(seconds=DELAI_MIN_S) \
+                    or end > now + timedelta(minutes=SNIPER_FIN_MIN):
                 continue
             out.append(a)
         if not d.get("hasMore"):
@@ -145,6 +148,16 @@ def tick(db, session):
     if not ALLOW_WRITES:
         log("dry_run_blocked", auction=aid[:8],
             note="WIKI_DRY_RUN=0 + WIKI_ALLOW_WRITES=1 requis pour miser")
+        return
+    verif = api_get(session, "/api/marketplace/" + aid)
+    if isinstance(verif, dict) and "shape" not in _VUS:
+        _VUS.add("shape")
+        log("get_shape", keys=",".join(sorted(verif.keys())), exemple=str(verif)[:200])
+    av = verif.get("auction") if isinstance(verif, dict) and isinstance(verif.get("auction"), dict) \
+        else (verif if isinstance(verif, dict) else None)
+    if verif is None or (av is not None and str(av.get("status") or "active") != "active"):
+        log("stale", auction=aid[:8], card=cid[:8], mise=mise,
+            note="enchere deja terminee au moment de la mise, POST annule")
         return
     res = api_post(session, "/api/marketplace/" + aid + "/bid", {"amount": mise})
     ok = isinstance(res, dict) and not res.get("__error__") and not res.get("error")
