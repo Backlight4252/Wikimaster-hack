@@ -470,7 +470,10 @@ def main():
         print("ventes_auto deja en marche : cette instance s arrete")
         return
     session = make_session()
-    print("=== Ventes auto - mode propositions : rien n est liste sans ton ok ===")
+    if AUTO_LISTE:
+        print("=== Ventes auto - mode AUTO (AUTO_LISTE=1) : les meilleures cartes sont liste seules en continu ===")
+    else:
+        print("=== Ventes auto - mode propositions : rien n est liste sans ton ok ===")
     bal = api_get(session, "/api/wikibidous")
     if bal is None:
         print("!! Session expiree : refais un cookie frais dans .env")
