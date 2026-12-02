@@ -87,19 +87,24 @@ def compute_base_price(db, est, rarity):
 
 
 def candidates(db, session, blacklist):
-    d = api_get(session, "/api/my-collection", params={"page": 0, "stats": 0, "sort": "rarity"})
-    if not d:
-        return []
+    """Toute la collection : pages 0 a 7 (50 cartes/page), stop a la page incomplete."""
     words = [b.lower() for b in blacklist if len(b) >= 3]
     out = []
-    for item in d.get("collection", []):
-        card = item.get("card", {})
-        if card.get("id") in blacklist:
-            continue
-        t = (card.get("wikipedia_title") or card.get("title") or "").lower()
-        if t and any(w in t for w in words):
-            continue
-        out.append(card)
+    for page in range(8):
+        d = api_get(session, "/api/my-collection",
+                    params={"page": page, "stats": 0, "sort": "rarity"})
+        items = (d or {}).get("collection") or []
+        for item in items:
+            card = item.get("card", {})
+            if card.get("id") in blacklist:
+                continue
+            t = (card.get("wikipedia_title") or card.get("title") or "").lower()
+            if t and any(w in t for w in words):
+                continue
+            out.append(card)
+        if len(items) < 50:
+            break
+    log("collection_scan", cartes=len(out), pages=page + 1)
     return out
 
 
