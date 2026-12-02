@@ -116,9 +116,11 @@ def main():
             if os.path.exists("stop.txt"):
                 os.remove("stop.txt")
                 for s, p in procs.items():
+                    if s == "panneau.py":
+                        continue
                     if p.poll() is None:
                         p.terminate()
-                log("stop demande : robots arretes, lanceur termine")
+                log("stop demande : robots arretes (panneau laisse tourner)")
                 return
             if time.time() - derniere >= 6 * 3600:
                 purger_logs()
@@ -138,6 +140,8 @@ def main():
                     log(s + " : 3 crashes, abandonne (voir " + s.replace(".py", ".log") + ")")
     except KeyboardInterrupt:
         for s, p in procs.items():
+            if s == "panneau.py":
+                continue
             if p.poll() is None:
                 p.terminate()
         log("interrompu : robots arretes")
