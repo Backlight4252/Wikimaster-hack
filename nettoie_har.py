@@ -43,6 +43,9 @@ def nettoie(har_path):
     out = os.path.join(os.path.dirname(os.path.abspath(har_path)), "clean_" + os.path.basename(har_path))
     with open(out, "w", encoding="utf-8") as f:
         json.dump(j, f, ensure_ascii=False)
+    out_txt = os.path.splitext(out)[0] + ".txt"
+    with open(out_txt, "w", encoding="utf-8") as f:
+        json.dump(j, f, ensure_ascii=False)
     return n
 
 
@@ -68,5 +71,5 @@ if __name__ == "__main__":
         except Exception as e:
             print("ERREUR " + h + " : " + str(e))
     print("")
-    print("Verifie avec : Select-String -Path clean_*.har -Pattern 'eyJ|LEAK' ")
-    print("Si 0 resultat : tu peux envoyer UNIQUEMENT les fichiers clean_*.har")
+    print("Verifie avec : Select-String -Path captures\\clean_*.txt -Pattern 'eyJ|LEAK' ")
+    print("Si 0 resultat : tu peux envoyer UNIQUEMENT les fichiers clean_*.txt (copy txt du har nettoye)")
