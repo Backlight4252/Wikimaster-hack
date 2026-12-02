@@ -233,10 +233,18 @@ def monitor_listings(db, session):
         if "status" not in a:
             continue
         if a.get("status") in ("settled", "settled_sold"):
+            final = a.get("final_price")
+            vendu = final is not None
             db.execute("UPDATE listings SET status='settled', final_price=? WHERE auction_id=?",
-                       (a.get("final_price"), aid))
+                       (final, aid))
+            db.execute("""UPDATE proposals SET status=?, final_price=?, sold_at=?
+                          WHERE card_id=? AND status IN ('listed','accepted')""",
+                       ("sold" if vendu else "expiree", final if vendu else None,
+                        now_iso() if vendu else None, card_id))
             db.commit()
-            log("sale_settled", card=card_id[:8], est=base, final=a.get("final_price"))
+            log("sale_settled", card=card_id[:8], est=base, final=final,
+                resultat="vendu" if vendu else "expire",
+                gain=(round(final - base, 1) if vendu else None))
             continue
         end = parse_iso(a.get("end_at") or "")
         start = parse_iso(a.get("created_at") or listed_at)
@@ -283,6 +291,11 @@ def ensure_sales_tables(db):
         id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT, title TEXT, rarity TEXT,
         est REAL, conf REAL, base_price REAL, duration_min INTEGER, score REAL,
         proposed_at TEXT, status TEXT)""")
+    cols = {r[1] for r in db.execute("PRAGMA table_info(proposals)").fetchall()}
+    if "final_price" not in cols:
+        db.execute("ALTER TABLE proposals ADD COLUMN final_price REAL")
+    if "sold_at" not in cols:
+        db.execute("ALTER TABLE proposals ADD COLUMN sold_at TEXT")
     db.commit()
 
 

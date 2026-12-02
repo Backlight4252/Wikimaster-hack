@@ -136,6 +136,11 @@ def _ensure(db):
     db.execute("CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT, title TEXT, rarity TEXT, est REAL, conf REAL, base_price REAL, duration_min INTEGER, score REAL, proposed_at TEXT, status TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS collection_value_history(snapshot_date TEXT PRIMARY KEY, total REAL, n_cards INTEGER)")
     db.execute("CREATE TABLE IF NOT EXISTS collection_analytics(card_id TEXT PRIMARY KEY, title TEXT, rarity TEXT, is_shiny INTEGER, q_score REAL, pageviews INTEGER, copies INTEGER, est_now REAL, potential REAL, recommendation TEXT)")
+    cols = {r[1] for r in db.execute("PRAGMA table_info(proposals)").fetchall()}
+    if "final_price" not in cols:
+        db.execute("ALTER TABLE proposals ADD COLUMN final_price REAL")
+    if "sold_at" not in cols:
+        db.execute("ALTER TABLE proposals ADD COLUMN sold_at TEXT")
     db.commit()
 
 
@@ -158,8 +163,16 @@ def compute_state():
         proposed_at FROM proposals WHERE status='accepted' ORDER BY proposed_at DESC LIMIT 20""").fetchall()
     st["decisions"] = db.execute("""SELECT title, status, base_price, proposed_at FROM proposals
         WHERE status NOT IN ('pending','accepted') ORDER BY proposed_at DESC LIMIT 30""").fetchall()
-    st["listings"] = db.execute("""SELECT card_id, base_price, duration_min, listed_at FROM listings
-        WHERE status='active'""").fetchall()
+    st["listings"] = db.execute("""SELECT l.card_id, l.base_price, l.duration_min, l.listed_at,
+        COALESCE(c.title, l.card_id), c.est_now FROM listings l
+        LEFT JOIN collection_analytics c ON c.card_id = l.card_id
+        WHERE l.status='active' ORDER BY l.listed_at DESC""").fetchall()
+    st["vendues"] = db.execute("""SELECT card_id, title, rarity, base_price, final_price, est, sold_at
+        FROM proposals WHERE status='sold' AND final_price IS NOT NULL
+        ORDER BY sold_at DESC LIMIT 25""").fetchall()
+    st["bilan"] = db.execute("""SELECT COUNT(*), COALESCE(SUM(final_price-base_price),0),
+        COALESCE(SUM(final_price-est),0) FROM proposals
+        WHERE status='sold' AND final_price IS NOT NULL""").fetchone()
     db.close()
     entries = []
     for line in tail(os.path.join(BASE, "log.jsonl"), 300):
@@ -510,6 +523,7 @@ padding:7px 16px;font-size:13px;cursor:pointer;font-family:inherit;font-weight:6
 <a data-t="port" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 17l5-6 4 3 6-8 3 4"/></svg><span class="tx">Portefeuille</span></a>
 <a data-t="val"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-5"/><circle cx="12" cy="12" r="9"/></svg><span class="tx">&Agrave; valider</span><span class="bdg hot" id="bval">0</span></a>
 <a data-t="acc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg><span class="tx">Accept&eacute;es</span><span class="bdg" id="bacc">0</span></a>
+<a data-t="ventes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18l-2 9H5L3 6z"/><circle cx="9" cy="20" r="1"/><circle cx="17" cy="20" r="1"/></svg><span class="tx">Ventes</span><span class="bdg" id="bven">0</span></a>
 <a data-t="opp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg><span class="tx">Opportunit&eacute;s</span></a>
 <a data-t="logs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="tx">Logs</span></a>
 <a data-t="sante"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21C7 17 3 13.5 3 9.5 3 7 5 5 7.5 5c1.7 0 3.3.9 4.5 2.4C13.2 5.9 14.8 5 16.5 5 19 5 21 7 21 9.5c0 4-4 7.5-9 11.5z"/></svg><span class="tx">Sant&eacute;</span></a>
@@ -520,7 +534,7 @@ padding:7px 16px;font-size:13px;cursor:pointer;font-family:inherit;font-weight:6
 <script>
 let tok=sessionStorage.tok||"",S=null,tab="port",brut=false;
 const $=q=>document.querySelector(q);
-const TITRE={port:"Portefeuille",val:"À valider",acc:"Acceptées — en file",opp:"Opportunités",logs:"Logs",sante:"Santé des robots",act:"Actions système"};
+const TITRE={port:"Portefeuille",val:"À valider",acc:"Acceptées — en file",ventes:"Ventes",opp:"Opportunités",logs:"Logs",sante:"Santé des robots",act:"Actions système"};
 const RCOL={C:"C",PC:"PC",R:"R",SR:"SR",UR:"UR",L:"L"};
 const SEV={sale_settled:"g",post_done:"g",pack_opened:"g",proposal_queued:"o",reprice_due:"o",waiting_regen:"o",
 listing_rejected:"r",human_verification_required:"r",drain_stopped_human_check:"r",session_failed:"r",session_expired:"r",
@@ -565,7 +579,7 @@ return '<div class="hero glass"><div><div class="lab">Valeur estimée du portefe
 '<div class="note">Le delta repart de zéro à chaque clic ou fermeture prolongée.</div></div></div>'}
 function render(){
 if(!S)return;$('#nav').style.display='flex';$('#main').style.display='block';$('#login').style.display='none';
-$('#bval').textContent=S.pending.length;$('#bacc').textContent=S.accepted.length;
+$('#bval').textContent=S.pending.length;$('#bacc').textContent=S.accepted.length;$('#bven').textContent=S.listings.length;
 $('#fwb').textContent=n(S.balance);document.title=(S.pending.length?'('+S.pending.length+') ':'')+'WikiPanneau';
 let m=$('#main');
 let top='<div class="top"><div><h2>'+TITRE[tab]+'</h2><div class="sub">'+S.robots.filter(r=>r.vivant).length+'/'+S.robots.length+' robots actifs · maj auto 5 s</div></div>'+
@@ -593,6 +607,21 @@ m.innerHTML=top+human+(S.accepted.length?'':'<div class="empty glass"><div class
 S.accepted.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
 '<div class="det"><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">départ '+n(p[5])+' wb</span><span class="chip">depuis '+(p[8]||'').slice(11,16)+'</span></div></div>'+
 '<div class="pc-a"><span class="chip" style="color:var(--acc2)">l’algo liste dès qu’un slot se libère</span></div></div>').join('')}
+else if(tab=='ventes'){
+let b=S.bilan||[0,0,0];
+m.innerHTML=top+human+
+'<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr))">'+
+'<div class="acard glass"><div class="l">Cartes vendues</div><p style="font-size:27px;font-weight:800;margin:4px 0">'+b[0]+'</p><div class="note">ench&egrave;res r&eacute;gl&eacute;es (statut vendu)</div></div>'+
+'<div class="acard glass"><div class="l">Gain vs prix de d&eacute;part</div><p style="font-size:27px;font-weight:800;margin:4px 0;color:'+(b[1]>=0?'var(--acc2)':'#ff9d9d')+'">'+(b[1]>=0?'+':'')+n(Math.round(b[1]*10)/10)+' wb</p><div class="note">ce que les ventes t\u2019ont rapport&eacute; vs ton prix affich&eacute;</div></div>'+
+'<div class="acard glass"><div class="l">Gain vs estimation algo</div><p style="font-size:27px;font-weight:800;margin:4px 0;color:'+(b[2]>=0?'var(--acc2)':'#ff9d9d')+'">'+(b[2]>=0?'+':'')+n(Math.round(b[2]*10)/10)+' wb</p><div class="note">&gt; 0 : l\u2019algo a sous-estim&eacute;, tu vends plus cher que pr&eacute;vu</div></div></div>'+
+'<h3>Ench&egrave;res en cours <span class="hint">max 5 slots serveur : la file se draine au fur et &agrave; mesure</span></h3>'+
+(S.listings.length?'<div class="panel glass"><table><tr><th>Carte</th><th>Estimation</th><th>D&eacute;part</th><th>Dur&eacute;e</th><th>List&eacute;e &agrave;</th></tr>'+
+S.listings.map(l=>'<tr><td class="ttl tclick" data-fiche="'+h(l[0])+'">'+h(l[4])+'</td><td>'+(l[5]==null?'&mdash;':n(l[5])+' wb')+'</td><td>'+n(l[1])+' wb</td><td>'+l[2]+' min</td><td>'+(l[3]||'').slice(11,16)+'</td></tr>').join('')+'</table></div>'
+:'<div class="empty glass">Aucune ench&egrave;re active &mdash; accepte des cartes dans &laquo; &Agrave; valider &raquo;, l\u2019algo les liste d&egrave;s qu\u2019un slot se lib&egrave;re.</div>')+
+'<h3>Ventes termin&eacute;es <span class="hint">25 derni&egrave;res</span></h3>'+
+(S.vendues.length?'<div class="panel glass"><table><tr><th>Carte</th><th>Raret&eacute;</th><th>D&eacute;part</th><th>Vendu</th><th>Gain</th><th>&Agrave;</th></tr>'+
+S.vendues.map(v=>{let g=Math.round((v[4]-v[3])*10)/10;return '<tr><td class="ttl tclick" data-fiche="'+h(v[0])+'">'+h(v[1])+'</td><td><span class="rt r-'+h(RCOL[v[2]]||'C')+'">'+h(v[2])+'</span></td><td>'+n(v[3])+' wb</td><td><b>'+n(v[4])+' wb</b></td><td style="font-weight:700;color:'+(g>=0?'var(--acc2)':'#ff9d9d')+'">'+(g>=0?'+':'')+n(g)+'</td><td>'+(v[6]||'').slice(11,16)+'</td></tr>'}).join('')+'</table></div>'
+:'<div class="empty glass">Aucune vente termin&eacute;e pour l\u2019instant &mdash; les ench&egrave;res durent 10 &agrave; 30 min, le bilan se remplit d&egrave;s la premi&egrave;re vente.</div>')}
 else if(tab=='opp'){
 m.innerHTML=top+human+(S.opps.length?'':'<div class="empty glass"><div class="sym">⚡</div>Aucune opportunité en cours — normal, les vraies aubaines sont rares.</div>')+
 S.opps.map(o=>'<div class="lg glass" style="border-radius:12px;margin-bottom:8px"><span class="dot '+(o.event=='snipe_candidate'?'o':'g')+'"></span><b>'+(o.event=='snipe_candidate'?'🎯 Snipe':'🔁 Flip')+'</b><span>'+h(o.msg)+'</span></div>').join('')}
@@ -612,7 +641,7 @@ m.innerHTML=top+human+'<div class="grid" style="grid-template-columns:repeat(aut
 '<h3>Enchères en cours <span class="hint">annulation possible</span></h3>'+
 (S.listings.length?'':'<div class="empty glass">Aucune enchère active.</div>')+
 '<div class="panel glass"><table><tr><th>Carte</th><th>Départ</th><th>Durée</th><th>Listée à</th><th></th></tr>'+
-S.listings.map(l=>'<tr><td><code>'+h(l[0]).slice(0,8)+'…</code></td><td>'+n(l[1])+' wb</td><td>'+l[2]+' min</td><td>'+(l[3]||'').slice(11,16)+'</td><td><button class="btn dg" data-sys="annuler" data-id="'+l[0]+'">Annuler</button></td></tr>').join('')+'</table></div>'}
+S.listings.map(l=>'<tr><td class="ttl tclick" data-fiche="'+h(l[0])+'">'+h(l[4])+'</td><td>'+n(l[1])+' wb</td><td>'+l[2]+' min</td><td>'+(l[3]||'').slice(11,16)+'</td><td><button class="btn dg" data-sys="annuler" data-id="'+l[0]+'">Annuler</button></td></tr>').join('')+'</table></div>'}
 }
 function sysAct(btn,type,id){arm(btn,()=>post('/api/action',{type:type,id:id}).then(j=>{
 if(j.err)alert(j.err);else if(j.ok&&j.cartes)alert(j.ok+' : '+j.cartes.join(' | '))}))}
