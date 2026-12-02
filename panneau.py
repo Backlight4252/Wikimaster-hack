@@ -13,7 +13,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from wiki_api import ALLOW_WRITES, BASE_URL, ENV, api_get, api_post, connect_db, log, make_session, now_iso
+from wiki_api import ALLOW_WRITES, BASE_URL, ENV, USER_ID, api_get, api_post, connect_db, log, make_session, now_iso
 from ventes_auto import list_card
 
 PORT = 8765
@@ -120,56 +120,44 @@ def reconcile_listings(db):
            for k in ("id", "auction_id") if isinstance(s, dict) and s.get(k)}
     _mine_cache["ids"] = ids
     connus = {r[0] for r in db.execute("SELECT auction_id FROM listings").fetchall()}
-    for s in (mine.get("selling") or []):
-        if not isinstance(s, dict):
-            continue
-        aid = s.get("id") or s.get("auction_id")
-        if not aid or aid in connus:
-            continue
-        d = api_get(make_session(), "/api/marketplace/" + aid)
-        a = d.get("auction") if isinstance(d, dict) and isinstance(d.get("auction"), dict) \
-            else (d if isinstance(d, dict) else {})
-        cid = a.get("card_id") if isinstance(a, dict) else None
-        if not cid and isinstance(a, dict) and isinstance(a.get("card"), dict):
-            cid = a["card"].get("id")
-        if not cid:
-            cid = s.get("card_id") or (s.get("card") or {}).get("id")
-        prix = None
-        for k in ("starting_price", "base_price", "start_price", "current_bid", "price"):
-            if isinstance(a, dict) and a.get(k) is not None:
-                prix = a.get(k)
+    try:
+        n_selling = int(mine.get("sellingCount") or 0)
+    except Exception:
+        n_selling = 0
+    actives = db.execute("SELECT COUNT(*) FROM listings WHERE status='active'").fetchone()[0]
+    if n_selling > actives:
+        for page in range(1, 4):
+            d = api_get(make_session(), "/api/marketplace",
+                        params={"page": page, "limit": 50, "sort": "ending_soon"})
+            if not isinstance(d, dict):
                 break
-        debut = None
-        for k in ("created_at", "started_at", "start_time", "listed_at"):
-            if isinstance(a, dict) and a.get(k):
+            for a in d.get("auctions") or []:
+                if not isinstance(a, dict) or (a.get("status") or "active") != "active":
+                    continue
+                if a.get("seller_id") != USER_ID:
+                    continue
+                aid = a.get("id") or a.get("auction_id")
+                if not aid or aid in connus:
+                    continue
+                connus.add(aid)
+                fin = None
                 try:
-                    debut = datetime.fromisoformat(str(a[k]).replace("Z", "+00:00"))
-                    if debut.tzinfo is None:
-                        debut = debut.replace(tzinfo=timezone.utc)
+                    fin = datetime.fromisoformat(str(a.get("end_at")).replace("Z", "+00:00"))
+                    if fin.tzinfo is None:
+                        fin = fin.replace(tzinfo=timezone.utc)
                 except Exception:
-                    debut = None
-                if debut:
-                    break
-        duree = None
-        if debut:
-            for k in ("ends_at", "end_time", "expires_at"):
-                if isinstance(a, dict) and a.get(k):
-                    try:
-                        fin = datetime.fromisoformat(str(a[k]).replace("Z", "+00:00"))
-                        if fin.tzinfo is None:
-                            fin = fin.replace(tzinfo=timezone.utc)
-                        d2 = (fin - debut).total_seconds() / 60
-                        if d2 > 0:
-                            duree = round(d2)
-                    except Exception:
-                        pass
-                    break
-        if debut is None:
-            debut = datetime.now(timezone.utc)
-        db.execute("INSERT OR IGNORE INTO listings(auction_id, card_id, listed_at, base_price, duration_min, status) "
-                   "VALUES(?,?,?,?,?,'active')", (aid, cid, debut.isoformat(), prix, duree))
-        log("listing_importe", auction=str(aid)[:8], card=(str(cid)[:8] if cid else "?"),
-            source="creee manuellement sur le site")
+                    fin = None
+                reste = (max(1, round((fin - datetime.now(timezone.utc)).total_seconds() / 60))
+                         if fin else None)
+                db.execute("INSERT OR IGNORE INTO listings(auction_id, card_id, listed_at, base_price, duration_min, status) "
+                           "VALUES(?,?,?,?,?,'active')",
+                           (aid, a.get("card_id"), now_iso(),
+                            (a.get("base_amount") or a.get("starting_price") or a.get("price")),
+                            reste))
+                log("listing_importe", auction=str(aid)[:8], card=str(a.get("card_id") or "?")[:8],
+                    source="creee manuellement sur le site")
+            if not d.get("hasMore"):
+                break
         db.commit()
     rows = db.execute("SELECT auction_id, card_id, listed_at, duration_min "
                       "FROM listings WHERE status='active'").fetchall()
