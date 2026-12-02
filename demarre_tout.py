@@ -13,7 +13,7 @@ sys.stdout = open("lanceur.log", "a", encoding="utf-8", buffering=1)
 sys.stderr = sys.stdout
 
 ROBOTS = ("analyse_marche.py", "packs_auto.py", "ventes_auto.py",
-          "sniper.py", "tresorie.py")
+          "sniper.py", "tresorie.py", "panneau.py")
 CHAINE = ("refresh_cookie.py", "historique_prix.py", "sales_from_history.py",
           "entrainer_modele.py", "flip_scan.py")
 MAX_CRASH = 3
