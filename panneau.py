@@ -120,13 +120,23 @@ def reconcile_listings(db):
     _mine_cache["ids"] = ids
     rows = db.execute("SELECT auction_id, card_id FROM listings WHERE status='active'").fetchall()
     for aid, card_id in rows:
-        if aid not in ids:
-            db.execute("UPDATE listings SET status='settled', final_price=NULL WHERE auction_id=?",
-                       (aid,))
-            db.execute("""UPDATE proposals SET status='expiree'
-                          WHERE card_id=? AND status IN ('listed','accepted')""", (card_id,))
-            log("sale_settled", card=card_id[:8], final=None, resultat="expire",
-                note="archivee par le panneau (absente du serveur), slot libere")
+        if aid in ids:
+            continue
+        d = api_get(make_session(), "/api/marketplace/" + aid)
+        a = d.get("auction") if isinstance(d, dict) and isinstance(d.get("auction"), dict) \
+            else (d if isinstance(d, dict) else None)
+        final = a.get("final_price") if isinstance(a, dict) else None
+        st_a = a.get("status") if isinstance(a, dict) else None
+        vendu = final is not None or st_a in ("settled_sold", "sold")
+        db.execute("UPDATE listings SET status='settled', final_price=? WHERE auction_id=?",
+                   (final if vendu else None, aid))
+        db.execute("""UPDATE proposals SET status=?, final_price=?, sold_at=?
+                      WHERE card_id=? AND status IN ('listed','accepted')""",
+                   ("sold" if vendu else "expiree", final if vendu else None,
+                    now_iso() if vendu else None, card_id))
+        log("sale_settled", card=card_id[:8], final=(final if vendu else None),
+            resultat=("vendu" if vendu else "expire"),
+            note="archivee par le panneau (absente du serveur), slot libere")
     db.commit()
 
 
@@ -813,9 +823,9 @@ function drawSpark(hi){let c=document.getElementById('spark');if(!c||!S)return;l
 let w=c.clientWidth,ht=150;c.width=w*dpr;c.height=ht*dpr;let x=c.getContext('2d');x.scale(dpr,dpr);x.clearRect(0,0,w,ht);
 let pts=S.portfolio.hist.filter(p=>p[1]!=null).map(p=>({t:p[0],v:p[1]}));
 if(!pts.length){x.fillStyle='#8b958b';x.font='12px system-ui';
-x.fillText('Pas encore de donnees : analyse_marche enregistre un point par jour.',14,ht/2);return}
+x.fillText('Pas encore de donnees : un point horaire est enregistre a chaque scan de collection.',14,ht/2);return}
 let vs=pts.map(p=>p.v),mn=Math.min(...vs),mx=Math.max(...vs),pad=(mx-mn)*0.15||1;mn-=pad;mx+=pad;
-let px=i=>34+(w-48)*i/(pts.length-1),py=v=>ht-24-(ht-40)*(v-mn)/(mx-mn);
+let px=i=>34+(w-48)*i/Math.max(pts.length-1,1),py=v=>ht-24-(ht-40)*(v-mn)/(mx-mn);
 SPK={pts:pts,px:px,py:py};
 x.fillStyle='#8b958b';x.font='10px system-ui';
 x.fillText(n(Math.round(mx-pad))+' wb',4,10);x.fillText(n(Math.round(mn+pad))+' wb',4,ht-14);
@@ -861,7 +871,7 @@ let human=S.human_check?'<div class="banner"><b>⚠ Vérification humaine requis
 if(tab=='port'){
 m.innerHTML=top+human+hero()+
 '<div class="sparkwrap glass"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;color:var(--mut);margin-bottom:8px">Évolution (30 derniers jours)</div><canvas id="spark"></canvas></div>'+
-'<h3>Top valeurs <span class="hint">estimation × copies — seules les cartes avec au moins 3 ventes réelles sur 14 jours sont classées (prix fiable), les autres sont écartées</span></h3><div class="panel glass">'+(S.top.length?topTable(S.top.slice(0,5),true):'<div class="empty">Aucune carte assez échangée sur 14 jours pour un chiffre fiable — le classement se remplira avec les ventes réelles.</div>')+'</div>'+
+'<h3>Top valeurs <span class="hint">estimation × copies — cartes dont le prix repose sur des ventes réelles (pooling/ventes), communes exclues ; le chip orange signale les prix peu fiables (moins de 3 ventes sur 14 jours)</span></h3><div class="panel glass">'+(S.top.length?topTable(S.top,true):'<div class="empty">Aucune carte avec une estimation basée sur des ventes réelles — le classement se remplira au fil des ventes.</div>')+'</div>'+
 '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:13px">'+
 '<div><h3>Top croissance <span class="hint">potentiel /100 le plus élevé = cartes qui devraient prendre de la valeur — à garder</span></h3><div class="panel glass">'+(S.croissance.length?topTable(S.croissance):'<div class="empty">Pas encore assez de cartes liquides.</div>')+'</div></div>'+
 '<div><h3>À vendre en priorité <span class="hint">recommandation « vendre » du bot (potentiel &lt; 40/100 ou doublon) — plus de marge de progression attendue</span></h3><div class="panel glass">'+(S.essoufflees.length?topTable(S.essoufflees):'<div class="empty">Aucune carte recommandée à la vente — tout est conservé.</div>')+'</div></div></div>'+
