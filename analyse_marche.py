@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from wiki_api import (api_get, compute_market_state, connect_db, estimate_card,
-                      log, make_session, now_iso, parse_iso)
+                      instance_unique, log, make_session, now_iso, parse_iso)
 
 MIN_CONFIDENCE = 0.4
 SCAN_PAGES = 6
@@ -304,6 +304,10 @@ def main():
                 print(f"{(t or '?')[:40]:<42} {r} est={est} pot={pot} {rec_reason(reason)}")
         return
 
+    lock = instance_unique("analyse_marche")
+    if lock is None:
+        print("analyse_marche deja en marche : cette instance s arrete")
+        return
     db = connect_db()
     ensure_tables(db)
     session = make_session()

@@ -76,20 +76,26 @@ def purger_logs():
             pass
 
 
-def deja_lance():
+def verrou_unique():
+    """Verrou OS (msvcrt) : un seul lanceur, meme si demarre.lock est purge."""
+    import msvcrt
+    f = open(os.path.join(DOSSIER, "lanceur.lock"), "a+")
     try:
-        with open("demarre.lock") as f:
-            pid = int(f.read().strip())
-    except Exception:
-        return False
-    out = subprocess.run(["tasklist", "/FI", "PID eq " + str(pid)],
-                         capture_output=True, text=True).stdout.lower()
-    return "python" in out
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        f.close()
+        return None
+    f.seek(0)
+    f.truncate()
+    f.write(str(os.getpid()))
+    f.flush()
+    return f
 
 
 def main():
-    if deja_lance():
-        log("deja en marche : rien a faire")
+    lock = verrou_unique()
+    if lock is None:
+        log("deja en marche (verrou OS) : rien a faire")
         return
     with open("demarre.lock", "w") as f:
         f.write(str(os.getpid()))

@@ -100,6 +100,30 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
+def instance_unique(nom):
+    """Verrou mono-instance au niveau OS (un seul exemplaire du robot par script).
+    Retourne le handle a garder ouvert, ou None si une instance tourne deja."""
+    import os as _os
+    doss = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "locks")
+    _os.makedirs(doss, exist_ok=True)
+    f = open(_os.path.join(doss, nom + ".lock"), "a+")
+    try:
+        if _os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    f.seek(0)
+    f.truncate()
+    f.write(str(_os.getpid()))
+    f.flush()
+    return f
+
+
 def parse_iso(s):
     try:
         return datetime.fromisoformat(s.replace("Z", "+00:00"))

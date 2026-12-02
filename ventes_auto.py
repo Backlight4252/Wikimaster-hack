@@ -9,7 +9,8 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from wiki_api import (ALLOW_WRITES, DRY_RUN, USER_ID, api_get, api_post,
-                      connect_db, estimate_card, log, now_iso, parse_iso, make_session)
+                      connect_db, estimate_card, instance_unique, log, now_iso,
+                      parse_iso, make_session)
 
 MAX_CONCURRENT = 5
 FILE_MAX = 20               # plafond de la file de propositions en attente
@@ -220,16 +221,16 @@ def sales_tick(db, session):
 
 
 def monitor_listings(db, session):
-    """Nos encheres actives : si pas d'offre a mi-duree, un seul reprice de -5%."""
+    """Nos encheres actives, une par une (GET /api/marketplace/{id}) : les encheres
+    terminees n'apparaissent plus dans ending_soon, l'ancien scan les ratait."""
     rows = db.execute("""SELECT auction_id, card_id, listed_at, base_price, duration_min,
         repriced FROM listings WHERE status='active'""").fetchall()
-    if not rows:
-        return
-    d = api_get(session, "/api/marketplace", params={"page": 0, "sort": "ending_soon", "limit": 30})
-    auctions = {a.get("id"): a for a in (d or {}).get("auctions", [])}
     for aid, card_id, listed_at, base, dur, repriced in rows:
-        a = auctions.get(aid)
-        if a is None:
+        d = api_get(session, "/api/marketplace/" + aid)
+        if not isinstance(d, dict):
+            continue
+        a = d.get("auction") if isinstance(d.get("auction"), dict) else d
+        if "status" not in a:
             continue
         if a.get("status") in ("settled", "settled_sold"):
             db.execute("UPDATE listings SET status='settled', final_price=? WHERE auction_id=?",
@@ -239,6 +240,10 @@ def monitor_listings(db, session):
             continue
         end = parse_iso(a.get("end_at") or "")
         start = parse_iso(a.get("created_at") or listed_at)
+        if end and end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        if start and start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
         now = datetime.now(timezone.utc)
         if end and start and not repriced and a.get("current_bid") is None:
             if now >= start + (end - start) / 2 and aid not in REPRICE_VUS:
@@ -370,6 +375,10 @@ def main():
             reject(db, sys.argv[2])
         else:
             print("usage : python ventes_auto.py [liste | ok <prefixe> | non <prefixe>]")
+        return
+    lock = instance_unique("ventes_auto")
+    if lock is None:
+        print("ventes_auto deja en marche : cette instance s arrete")
         return
     session = make_session()
     print("=== Ventes auto - mode propositions : rien n est liste sans ton ok ===")

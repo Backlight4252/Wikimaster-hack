@@ -4,7 +4,7 @@ import random
 import time
 
 from wiki_api import (ALLOW_WRITES, DRY_RUN, api_get, api_post, connect_db,
-                      log, make_session)
+                      instance_unique, log, make_session)
 
 PACK_EVERY = 10 * 60
 PACK_JITTER = 90
@@ -86,6 +86,10 @@ def drain_packs(db, session):
 
 
 def main():
+    lock = instance_unique("packs_auto")
+    if lock is None:
+        print("packs_auto deja en marche : cette instance s arrete")
+        return
     db = connect_db()
     session = make_session()
     mode = "ECRITURES AUTORISEES" if ALLOW_WRITES else "DRY_RUN (aucune ouverture reelle)"
