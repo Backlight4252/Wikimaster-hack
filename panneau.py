@@ -119,7 +119,7 @@ def reconcile_listings(db):
     ids = {s.get(k) for s in (mine.get("selling") or [])
            for k in ("id", "auction_id") if isinstance(s, dict) and s.get(k)}
     _mine_cache["ids"] = ids
-    connus = {r[0] for r in db.execute("SELECT auction_id FROM listings").fetchall()}
+    connus = {r[0]: r[1] for r in db.execute("SELECT auction_id, status FROM listings").fetchall()}
     try:
         n_selling = int(mine.get("sellingCount") or 0)
     except Exception:
@@ -137,9 +137,9 @@ def reconcile_listings(db):
                 if a.get("seller_id") != USER_ID:
                     continue
                 aid = a.get("id") or a.get("auction_id")
-                if not aid or aid in connus:
+                if not aid or connus.get(aid) == "active":
                     continue
-                connus.add(aid)
+                connus[aid] = "active"
                 fin = None
                 try:
                     fin = datetime.fromisoformat(str(a.get("end_at")).replace("Z", "+00:00"))
@@ -149,7 +149,7 @@ def reconcile_listings(db):
                     fin = None
                 reste = (max(1, round((fin - datetime.now(timezone.utc)).total_seconds() / 60))
                          if fin else None)
-                db.execute("INSERT OR IGNORE INTO listings(auction_id, card_id, listed_at, base_price, duration_min, status) "
+                db.execute("INSERT OR REPLACE INTO listings(auction_id, card_id, listed_at, base_price, duration_min, status) "
                            "VALUES(?,?,?,?,?,'active')",
                            (aid, a.get("card_id"), now_iso(),
                             (a.get("base_amount") or a.get("starting_price") or a.get("price")),
@@ -170,7 +170,9 @@ def reconcile_listings(db):
         final = a.get("final_price") if isinstance(a, dict) else None
         st_a = a.get("status") if isinstance(a, dict) else None
         vendu = final is not None or st_a in ("settled_sold", "sold")
-        fini = vendu or (st_a is not None and st_a not in ("active", "settled", "settled_sold"))
+        fini = vendu or (st_a is not None and st_a != "active")
+        if not fini and st_a is not None:
+            continue
         if not fini:
             age = None
             try:
