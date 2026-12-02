@@ -140,6 +140,15 @@ def tick(db, session):
         est, courant, mise, solde, ts) VALUES(?,?,?,?,?,?,?,?)""",
                (aid, cid, titre, est["estimate"], courant, mise, solde, now_iso()))
     db.commit()
+    verif = api_get(session, "/api/marketplace/" + aid)
+    if verif is None:
+        log("skip_fini", auction=aid[:8], note="enchere introuvable au moment de la mise, mise annulee")
+        return
+    a_v = verif.get("auction") if isinstance(verif, dict) and isinstance(verif.get("auction"), dict) else verif
+    st_v = a_v.get("status") if isinstance(a_v, dict) else None
+    if st_v and st_v != "active":
+        log("skip_fini", auction=aid[:8], note="enchere deja terminee au moment de la mise, mise annulee")
+        return
     if not BID_OK:
         log("would_bid", auction=aid[:8], card=cid[:8], titre=titre[:30],
             est=est["estimate"], courant=courant, mise=mise, solde=solde,
