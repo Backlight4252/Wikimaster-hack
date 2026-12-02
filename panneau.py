@@ -378,7 +378,40 @@ def _sync_ventes_site(db):
     db.commit()
 
 
+_STATE = {"data": None, "t": 0.0}
+_state_lock = threading.Lock()
+
+
 def compute_state():
+    """Snapshot cache : servi immediatement, reconstruit en arriere-plan au max
+    toutes les 20 s. Un build peut prendre 15-40 s (human_sleep + appels site) :
+    sans cache, chaque requete navigateur refaisait tous les appels et le
+    dashboard restait vide des que le site ralentissait."""
+    now = time.time()
+    if _STATE["data"] is not None and now - _STATE["t"] < 20:
+        return _STATE["data"]
+    if _state_lock.acquire(False):
+        try:
+            _STATE["data"] = _build_state()
+            _STATE["t"] = time.time()
+        except Exception:
+            import traceback
+            log("state_erreur", err=traceback.format_exc()[-500:])
+            if _STATE["data"] is not None:
+                _STATE["t"] = now - 10
+        finally:
+            _state_lock.release()
+        return _STATE["data"]
+    if _STATE["data"] is not None:
+        return _STATE["data"]
+    for _ in range(40):
+        time.sleep(0.5)
+        if _STATE["data"] is not None:
+            return _STATE["data"]
+    return {"auth": True, "balance": None}
+
+
+def _build_state():
     db = connect_db()
     _ensure(db)
     try:
@@ -1231,8 +1264,19 @@ def _precharge():
         time.sleep(600)
 
 
+def _rafraichi_state():
+    """Garde le snapshot a jour meme sans visiteur (rebuild au plus toutes les 20 s)."""
+    while True:
+        try:
+            compute_state()
+        except Exception:
+            pass
+        time.sleep(15)
+
+
 if __name__ == "__main__":
     threading.Thread(target=_precharge, daemon=True).start()
+    threading.Thread(target=_rafraichi_state, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     print("WikiPanneau v13 sur http://127.0.0.1:" + str(PORT) + " — PIN dans .env (PANEL_PIN)")
     srv.serve_forever()
