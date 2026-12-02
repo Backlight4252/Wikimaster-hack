@@ -159,7 +159,7 @@ def owned_map(session):
 
 _FILE_PLEINE_TS = [0.0]
 _HUMAN_TS = [0.0]
-HUMAN_PAUSE = 45 * 60   # pause apres un 403 human_verification_required (captcha site)
+HUMAN_PAUSE = 5 * 60    # pause apres un 403 human_verification_required (captcha site) : retry 5 min apres
 
 
 def captcha_resolu_ts():
@@ -189,7 +189,8 @@ def sales_tick(db, session):
                 note="mode auto : meilleures propositions acceptees sans attente de ok")
     acc = db.execute("""SELECT id, card_id, base_price, duration_min, is_shiny FROM proposals
                      WHERE status='accepted'
-                     ORDER BY COALESCE(prio,0) DESC, (COALESCE(est,0)-base_price) DESC LIMIT 3""").fetchall()
+                     ORDER BY COALESCE(prio,0) DESC, (COALESCE(est,0)-base_price) DESC LIMIT ?""",
+                     (MAX_CONCURRENT,)).fetchall()
     if acc:
         slots = free_slots(db, session)
         own = owned_map(session)
@@ -198,7 +199,7 @@ def sales_tick(db, session):
                 break
             if time.time() - _HUMAN_TS[0] < HUMAN_PAUSE:
                 log("listing_pause",
-                    note="captcha site : mises en vente en pause 45 min, propositions gardees en file")
+                    note="captcha site : mises en vente en pause 5 min, propositions gardees en file")
                 break
             if cid not in own:
                 db.execute("UPDATE proposals SET status='refusee' WHERE id=?", (pid,))
@@ -386,7 +387,7 @@ def list_card(session, db, card_id: str, base_price: float, duration_min: int = 
                                   or "anti-bot" in str(res.get("error", "")).lower()):
         _HUMAN_TS[0] = time.time()
         log("human_check_requis", card=card_id[:8],
-            note="captcha site : resous-le sur wiki-masters.com, mises en vente en pause 45 min")
+            note="captcha site : resous-le sur wiki-masters.com, retry auto dans 5 min ou clique Resolu sur le panneau")
     if res and not res.get("__error__") and not (res.get("id") or res.get("auction_id")):
         log("listing_rejected", card=card_id[:8], status=res.get("status"), detail=str(res)[:160])
         res = dict(res)
@@ -536,7 +537,12 @@ def main():
             sales_tick(db, session)
             monitor_listings(db, session)
             check_notifications(session)
-            time.sleep(LOOP_EVERY + random.uniform(-LOOP_JITTER, LOOP_JITTER))
+            marque = captcha_resolu_ts()
+            fin = time.time() + LOOP_EVERY + random.uniform(-LOOP_JITTER, LOOP_JITTER)
+            while time.time() < fin:
+                time.sleep(min(5, max(1, fin - time.time())))
+                if captcha_resolu_ts() > marque:
+                    break
     except KeyboardInterrupt:
         log("stopped")
 
