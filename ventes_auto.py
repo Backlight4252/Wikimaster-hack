@@ -156,6 +156,8 @@ def owned_map(session):
 
 
 _FILE_PLEINE_TS = [0.0]
+_HUMAN_TS = [0.0]
+HUMAN_PAUSE = 45 * 60   # pause apres un 403 human_verification_required (captcha site)
 
 
 def sales_tick(db, session):
@@ -182,6 +184,10 @@ def sales_tick(db, session):
         for pid, cid, price, dur, shiny in acc:
             if slots <= 0:
                 break
+            if time.time() - _HUMAN_TS[0] < HUMAN_PAUSE:
+                log("listing_pause",
+                    note="captcha site : mises en vente en pause 45 min, propositions gardees en file")
+                break
             if cid not in own:
                 db.execute("UPDATE proposals SET status='refusee' WHERE id=?", (pid,))
                 db.commit()
@@ -191,6 +197,9 @@ def sales_tick(db, session):
             if res and not res.get("__error__"):
                 db.execute("UPDATE proposals SET status='listed' WHERE id=?", (pid,))
                 slots -= 1
+            elif time.time() - _HUMAN_TS[0] < HUMAN_PAUSE:
+                log("listing_pause", card=cid[:8], note="captcha site : proposition gardee en file")
+                continue
             elif res is None:
                 log("listing_skip", card=cid[:8], note="pas de reponse, proposition gardee en file")
                 continue
@@ -360,6 +369,12 @@ def list_card(session, db, card_id: str, base_price: float, duration_min: int = 
     base = max(1, int(round(base_price)))
     payload = {"card_id": copy_id, "base_amount": base, "duration_minutes": duration_min}
     res = api_post(session, "/api/marketplace", payload)
+    if isinstance(res, dict) and ("human" in str(res.get("error", "")).lower()
+                                  or "human" in str(res.get("code", "")).lower()
+                                  or "anti-bot" in str(res.get("error", "")).lower()):
+        _HUMAN_TS[0] = time.time()
+        log("human_check_requis", card=card_id[:8],
+            note="captcha site : resous-le sur wiki-masters.com, mises en vente en pause 45 min")
     if res and not res.get("__error__") and not (res.get("id") or res.get("auction_id")):
         log("listing_rejected", card=card_id[:8], status=res.get("status"), detail=str(res)[:160])
         res = dict(res)
