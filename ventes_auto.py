@@ -160,6 +160,24 @@ def owned_map(session):
 _FILE_PLEINE_TS = [0.0]
 _HUMAN_TS = [0.0]
 HUMAN_PAUSE = 5 * 60    # pause apres un 403 human_verification_required (captcha site) : retry 5 min apres
+CAPTCHA_VU = "captcha_vu.flag"   # mémorise l episode captcha a travers les redemarrages
+
+
+def marquer_captcha():
+    _HUMAN_TS[0] = time.time()
+    try:
+        with open(CAPTCHA_VU, "w", encoding="utf-8") as f:
+            f.write(now_iso())
+    except OSError:
+        pass
+
+
+def captcha_recent():
+    try:
+        ts = os.path.getmtime(CAPTCHA_VU)
+    except OSError:
+        return 0.0
+    return ts if time.time() - ts < 15 * 60 else 0.0
 
 
 def captcha_resolu_ts():
@@ -385,7 +403,7 @@ def list_card(session, db, card_id: str, base_price: float, duration_min: int = 
     if isinstance(res, dict) and ("human" in str(res.get("error", "")).lower()
                                   or "human" in str(res.get("code", "")).lower()
                                   or "anti-bot" in str(res.get("error", "")).lower()):
-        _HUMAN_TS[0] = time.time()
+        marquer_captcha()
         log("human_check_requis", card=card_id[:8],
             note="captcha site : resous-le sur wiki-masters.com, retry auto dans 5 min ou clique Resolu sur le panneau")
     if res and not res.get("__error__") and not (res.get("id") or res.get("auction_id")):
@@ -527,6 +545,10 @@ def main():
         print("=== Ventes auto - mode AUTO (AUTO_LISTE=1) : les meilleures cartes sont liste seules en continu ===")
     else:
         print("=== Ventes auto - mode propositions : rien n est liste sans ton ok ===")
+    if captcha_recent():
+        _HUMAN_TS[0] = captcha_recent()
+        log("captcha_persiste",
+            note="captcha recent : mises en vente en pause encore quelques minutes, pas de POST au demarrage")
     bal = api_get(session, "/api/wikibidous")
     if bal is None:
         print("!! Session expiree : refais un cookie frais dans .env")
