@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from wiki_api import ALLOW_WRITES, BASE_URL, ENV, api_get, api_post, connect_db, log, make_session, now_iso
@@ -262,9 +262,14 @@ def compute_state():
         WHERE settled_at >= datetime('now', '-14 day') GROUP BY card_id""").fetchall())
     st["liq14"] = liq
     tous = db.execute("""SELECT title, rarity, is_shiny, est_now, copies, potential, recommendation,
-        card_id FROM collection_analytics""").fetchall()
-    st["top"] = sorted(tous, key=lambda t: (t[3] or 0) * (t[4] or 1), reverse=True)[:8]
-    st["croissance"] = sorted(tous, key=lambda t: t[5] or 0, reverse=True)[:5]
+        card_id, source, category FROM collection_analytics""").fetchall()
+    non_commune = [t for t in tous if "ommune" not in str(t[9] or "").lower()]
+    avec_ventes = [t for t in non_commune
+                   if str(t[8] or "").startswith(("pooling", "card_sales"))]
+    st["top"] = sorted(avec_ventes, key=lambda t: (t[3] or 0) * (t[4] or 1), reverse=True)[:8]
+    if not st["top"]:
+        st["top"] = sorted(non_commune, key=lambda t: (t[3] or 0) * (t[4] or 1), reverse=True)[:8]
+    st["croissance"] = sorted(non_commune, key=lambda t: t[5] or 0, reverse=True)[:5]
     st["essoufflees"] = sorted([t for t in tous if t[6] == "sell"],
                                key=lambda t: (t[3] or 0), reverse=True)[:5]
     st["pending"] = db.execute("""SELECT id, card_id, title, rarity, est, conf, base_price, duration_min,
@@ -278,6 +283,24 @@ def compute_state():
         COALESCE(c.title, l.card_id), c.est_now FROM listings l
         LEFT JOIN collection_analytics c ON c.card_id = l.card_id
         WHERE l.status='active' ORDER BY l.listed_at DESC""").fetchall()
+    nxt_end = None
+    for l in st["listings"]:
+        try:
+            d = datetime.fromisoformat(l[3])
+            if d.tzinfo is None:
+                d = d.replace(tzinfo=timezone.utc)
+            end = d + timedelta(minutes=l[2] or 10)
+            if nxt_end is None or end < nxt_end:
+                nxt_end = end
+        except Exception:
+            continue
+    if nxt_end is not None:
+        sec = max(0, int((nxt_end - datetime.now(timezone.utc)).total_seconds()))
+        st["next_free_epoch"] = int(datetime.now(timezone.utc).timestamp()) + sec
+        st["next_free_min"] = round(sec / 60, 1)
+    else:
+        st["next_free_epoch"] = None
+        st["next_free_min"] = None
     st["vendues"] = db.execute("""SELECT card_id, title, rarity, base_price, final_price, est, sold_at
         FROM proposals WHERE status='sold' AND final_price IS NOT NULL
         ORDER BY sold_at DESC LIMIT 25""").fetchall()
@@ -636,6 +659,9 @@ h3 .hint{font-weight:400;font-size:12px;color:var(--mut)}
 .panel{border-radius:16px;overflow:hidden}
 table{width:100%;border-collapse:collapse;font-size:13.5px}
 td,th{padding:10px 14px;border-bottom:1px solid rgba(255,255,255,.045);text-align:left;vertical-align:middle}
+table th{white-space:nowrap}
+table td:first-child{max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+table td .ttl{display:inline-block;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
 tr:last-child td{border-bottom:0}
 th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.7px}
 tr:hover td{background:rgba(255,255,255,.02)}
@@ -768,6 +794,11 @@ function rt(r){return '<span class="rt r-'+h(RCOL[r]||'C')+'">'+h(r||'?')+'</spa
 function ecart(){if(!S||!S.vu_at)return null;let ms=Date.now()-new Date(S.vu_at),m=Math.floor(ms/6e4);
 if(m<1)return'à l’instant';if(m<60)return'il y a '+m+' min';let hh=Math.floor(m/60);if(hh<24)return'il y a '+hh+' h';return'il y a '+Math.floor(hh/24)+' j'}
 async function load(){try{let r=await fetch('/api/state',{headers:{'X-Auth':tok}});if(r.status==401){out();return}S=await r.json();render();restaureLog()}catch(e){}}
+function nxtTick(){let e=document.getElementById('nxt');if(!e||!S)return;
+if(!S.next_free_epoch){e.textContent='prochaine mise en vente au prochain tick (~6 min)';return}
+let s=Math.max(0,Math.round(S.next_free_epoch-Date.now()/1000));
+e.textContent=s>0?('prochaine mise en vente dans '+Math.floor(s/60)+' min '+String(s%60).padStart(2,'0')+' s'):'au prochain tick (~6 min)'}
+setInterval(nxtTick,1000);
 function restaureLog(){if(!openLog)return;let p=document.getElementById('rlog-'+openLog);if(!p){openLog=null;return}
 p.style.display='';post('/api/action',{type:'robot_log',robot:openLog}).then(j=>{p.textContent=(j.fichier?j.fichier+'\n':'')+((j.lignes||[]).join('\n')||'(vide)')})}
 function out(){sessionStorage.clear();location.reload()}
@@ -846,7 +877,7 @@ S.pending.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tcl
 else if(tab=='acc'){
 let rend=p=>Math.round(((p[4]||0)-p[6])*10)/10;
 m.innerHTML=top+human+'<div class="note" style="margin-bottom:14px">Ordre de passage : <b>prio manuelle</b> (▲/▼) puis <b>gain pr\u00e9vu</b> (estimation \u2212 prix de d\u00e9part ; pour les cartes tir\u00e9es de paquets, c\u2019est la valeur cr\u00e9\u00e9e depuis l\u2019acquisition) − prix de départ). Drain : 3 cartes par tick (~6 min), max 5 enchères simultanées côté serveur.</div>'+
-(S.accepted.length?'':'<div class="empty glass"><div class="sym">⏳</div>File vide — accepte des cartes dans « À valider ».</div>')+
+'<div class="note" style="margin-bottom:10px"><span class="chip" style="color:var(--or)" id="nxt">prochaine mise en vente au prochain tick (~6 min)</span></div>'+(S.accepted.length?'':'<div class="empty glass"><div class="sym">⏳</div>File vide — accepte des cartes dans « À valider ».</div>')+
 S.accepted.map((p,i)=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+timg(p[1])+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
 '<div class="det"><span class="chip" style="color:var(--acc2);font-weight:700">#'+(i+1)+'</span><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">départ '+n(p[6])+' wb</span><span class="chip" style="color:'+(rend(p)>=0?'var(--acc2)':'#ff9d9d')+'">gain pr\u00e9vu '+(rend(p)>=0?'+':'')+n(rend(p))+' wb</span><span class="chip">depuis '+(p[8]||'').slice(11,16)+'</span>'+(p[9]>0?'<span class="chip" style="color:var(--or)">prio manuelle</span>':'')+'</div></div>'+
 '<div class="pc-a"><button class="mini" data-ro="'+p[0]+'" data-dir="up" title="Passer en premier">▲</button><button class="mini" data-ro="'+p[0]+'" data-dir="down" title="Passer en dernier">▼</button></div></div>').join('')}
