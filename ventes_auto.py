@@ -108,6 +108,31 @@ def candidates(db, session, blacklist):
     return out
 
 
+_OWN_TS = [0.0]
+_OWN_IDS = set()
+
+
+def owned_ids(session):
+    """Ids des cartes reellement possedees, cache 300 s pour eviter les 409."""
+    if _OWN_IDS and time.time() - _OWN_TS[0] < 300:
+        return _OWN_IDS
+    ids = set()
+    for page in range(8):
+        d = api_get(session, "/api/my-collection",
+                    params={"page": page, "stats": 0, "sort": "rarity"})
+        items = (d or {}).get("collection") or []
+        for item in items:
+            card = item.get("card", {})
+            if card.get("id"):
+                ids.add(card["id"])
+        if len(items) < 50:
+            break
+    _OWN_IDS.clear()
+    _OWN_IDS.update(ids)
+    _OWN_TS[0] = time.time()
+    return _OWN_IDS
+
+
 _FILE_PLEINE_TS = [0.0]
 
 
@@ -122,9 +147,15 @@ def sales_tick(db, session):
                      "WHERE status='accepted' ORDER BY proposed_at LIMIT 3").fetchall()
     if acc:
         slots = free_slots(db, session)
+        own = owned_ids(session)
         for pid, cid, price, dur in acc:
             if slots <= 0:
                 break
+            if cid not in own:
+                db.execute("UPDATE proposals SET status='refusee' WHERE id=?", (pid,))
+                db.commit()
+                log("listing_skip", card=cid[:8], note="carte non possedee, proposition refusee")
+                continue
             res = list_card(session, db, cid, price, dur)
             if res and not res.get("__error__"):
                 db.execute("UPDATE proposals SET status='listed' WHERE id=?", (pid,))
