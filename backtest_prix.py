@@ -80,8 +80,8 @@ def cascade_a_t(hist_carte, hist_rarete, rarete, t):
         if med:
             trend = 1.0
             if len(pairs) >= 4:
-                rec = statistics.mean(pp for pp, _ in pairs[:2])
-                old = statistics.mean(pp for pp, _ in pairs[-2:])
+                rec = statistics.mean(pp for pp, _ in pairs[-2:])
+                old = statistics.mean(pp for pp, _ in pairs[:2])
                 if old > 0:
                     trend = max(0.85, min(1.20, rec / old))
             return med * trend
@@ -103,15 +103,17 @@ def main():
     print("=== BACKTEST WALK-FORWARD : " + str(len(ev)) + " ventes rejouees dans l'ordre chronologique ===")
     noms = ("baseline_derniere", "baseline_rarete", "cascade", "pooling")
     res = {n: {"n": 0, "apes": [], "mae": 0.0, "cov": 0, "cov_n": 0} for n in noms}
-    hist_carte, hist_rarete, logs_r = {}, {}, {}
-    tous_logs = []
+    hist_carte, hist_rarete = {}, {}
+    ventes = []
     modele = None
+    jour_modele = None
     for t, cid, rarete, price, shiny in ev:
-        if modele is None and len(tous_logs) >= MIN_HISTO:
-            modele = modele_prix2.priors_depuis(logs_r, tous_logs)
+        lp = math.log(max(price, MIN_PRIX))
+        if len(ventes) >= MIN_HISTO and (modele is None or t.date() != jour_modele):
+            modele = modele_prix2.priors_depuis(ventes, t)
+            jour_modele = t.date()
         if modele is not None:
             h = hist_carte.get(cid) or []
-            lp = math.log(max(price, MIN_PRIX))
             q = modele_prix2.predict(modele, h, rarete, t)
             preds = {
                 "baseline_derniere": h[-1][1] if h else None,
@@ -134,9 +136,7 @@ def main():
                         m["cov"] += 1
         hist_carte.setdefault(cid, []).append((t, price))
         hist_rarete.setdefault(rarete, []).append((t, price))
-        lp = math.log(max(price, MIN_PRIX))
-        logs_r.setdefault(rarete, []).append(lp)
-        tous_logs.append(lp)
+        ventes.append((t, rarete, lp))
 
     print("")
     print("{:<20} {:>7} {:>9} {:>10} {:>12} {:>10}".format(
