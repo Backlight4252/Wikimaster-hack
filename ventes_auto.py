@@ -166,7 +166,7 @@ def monitor_listings(db, session):
         a = auctions.get(aid)
         if a is None:
             continue
-        if a.get("status") == "settled":
+        if a.get("status") in ("settled", "settled_sold"):
             db.execute("UPDATE listings SET status='settled', final_price=? WHERE auction_id=?",
                        (a.get("final_price"), aid))
             db.commit()
@@ -275,10 +275,13 @@ def check_notifications(session):
             VUS.add("keys")
             log("notification_keys", keys=",".join(sorted(n.keys())),
                 exemple=str(n)[:200])
+        data = n.get("data") or {}
+        tit = str(data.get("title") or n.get("title") or "")
+        msg = str(data.get("message") or n.get("message") or "")
         VUS.add(nid)
         log("notification", id=nid[:10],
-            type=str(n.get("type") or n.get("kind") or "?"),
-            msg=str(n.get("message") or n.get("title") or "")[:80])
+            type=str(n.get("type") or "?"),
+            msg=(tit + " | " + msg)[:110])
 
 
 def main():
