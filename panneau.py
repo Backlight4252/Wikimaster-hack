@@ -1,4 +1,4 @@
-"""Panneau v4 - serveur local (127.0.0.1) + interface web.
+"""WikiPanneau v12 - serveur local (127.0.0.1) + interface web.
 PIN dans .env (PANEL_PIN, defaut 1234). Aucune ecriture sans double confirmation cote UI.
 Actions : valider/refuser propositions (✓ accepte -> l'algo liste au meilleur moment, express 10 min,
 ✗ refuse + blacklist definitive), stopper/relancer les robots, ouvrir un pack, annuler une enchere."""
@@ -1161,5 +1161,5 @@ def _precharge():
 if __name__ == "__main__":
     threading.Thread(target=_precharge, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
-    print("Panneau v7 sur http://127.0.0.1:" + str(PORT) + " — PIN dans .env (PANEL_PIN)")
+    print("WikiPanneau v12 sur http://127.0.0.1:" + str(PORT) + " — PIN dans .env (PANEL_PIN)")
     srv.serve_forever()
