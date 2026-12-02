@@ -10,14 +10,17 @@ Usage :
   python transferts.py liste                 -> solde wb + cartes possedees (resume)
   python transferts.py carte <prefix8> ...   -> don de cartes (simulation, ou --go)
   python transferts.py wb <montant>          -> don de wikibidous (simulation, ou --go)
+  python transferts.py drain [--go]          -> envoie max(0, solde - reserve) wb
 Le compte cible se règle dans .env : TRANSFERT_CIBLE=Wikimaster727272 (defaut).
+La reserve du drain se regle dans .env : TRANSFERT_RESERVE=100 (defaut).
 """
 import sys
 
 import wiki_api
-from wiki_api import ENV, api_get, api_post, make_session, now_iso
+from wiki_api import ENV, USER_ID, api_get, api_post, make_session, now_iso
 
 CIBLE = ENV.get("TRANSFERT_CIBLE", "Wikimaster727272")
+RESERVE = int(ENV.get("TRANSFERT_RESERVE", "100"))
 
 
 def log(event, **kw):
@@ -62,6 +65,8 @@ def simule_ou_envoie(session, items, wb, go):
         print("ERREUR : compte cible '" + CIBLE + "' introuvable ou pas ami (verifie /api/friends)")
         return 1
     moi = next((c["user_id"] for c in items if c.get("user_id")), None)
+    if moi is None:
+        moi = USER_ID or None
     if moi is None:
         coll = collection_detaillee(session)
         moi = coll[0]["user_id"] if coll else None
@@ -128,7 +133,18 @@ def main():
             print("usage : python transferts.py wb <montant> [--go]")
             return 1
         return simule_ou_envoie(session, [], int(args[1]), go)
-    print("commandes : liste | carte <prefix8> ... [--go] | wb <montant> [--go]")
+    if cmd == "drain":
+        solde = solde_wb(session)
+        if solde is None:
+            print("ERREUR : solde indisponible (session expiree ?)")
+            return 1
+        ex = max(0, int(solde) - RESERVE)
+        print("solde :", solde, "| reserve :", RESERVE)
+        if ex <= 0:
+            print("rien a envoyer : le solde est deja sous la reserve")
+            return 0
+        return simule_ou_envoie(session, [], ex, go)
+    print("commandes : liste | carte <prefix8> ... [--go] | wb <montant> [--go] | drain [--go]")
     return 1
 
 

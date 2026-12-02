@@ -1,0 +1,186 @@
+"""Sniper V2 : achete des cartes sous-evaluees aux encheres, en mode prudent.
+
+Portillon : DORMANT tant que le solde < SNIPER_SOLDE_MIN (100 wb par defaut) ;
+aucune mise, un simple log periodique. Au-dessus du portillon :
+  - cibles : encheres actives finissant dans moins de 10 min (sort=ending_soon)
+  - conditions de mise : conf >= 0.5, prix courant <= estimation x (1 - marge)
+    (marge 40 % par defaut), mise <= SNIPER_MAX_BID (5 wb), mise <= solde
+  - UNE seule mise par cycle, jamais deux fois sur la meme enchere (sniper_seen)
+Format du POST de mise NON CONFIRME (absent des HAR) : endpoint suppose
+POST /api/marketplace/{id}/bid {"amount": N}. Tant que SNIPER_BID_OK=1 n est pas
+ajoute dans .env, le sniper tourne en log-only (sniper_would_bid, aucun POST).
+"""
+import random
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+
+import wiki_api
+from wiki_api import (ALLOW_WRITES, ENV, USER_ID, api_get, api_post, connect_db,
+                      estimate_card, instance_unique, now_iso, parse_iso,
+                      make_session)
+
+SNIPER_SOLDE_MIN = int(ENV.get("SNIPER_SOLDE_MIN", "100"))
+SNIPER_MAX_BID = int(ENV.get("SNIPER_MAX_BID", "5"))
+SNIPER_MARGE = float(ENV.get("SNIPER_MARGE", "0.40"))
+SNIPER_CONF_MIN = 0.5
+SNIPER_FIN_MIN = 10
+LOOP_EVERY = 120
+LOOP_JITTER = 30
+BID_OK = ENV.get("SNIPER_BID_OK", "0") == "1"
+_DORMANT_TS = [0.0]
+_VIDE_TS = [0.0]
+
+
+def log(event, **kw):
+    wiki_api.log("sniper_" + event, **kw)
+
+
+def ensure_tables(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS sniper_seen(
+        auction_id TEXT PRIMARY KEY, card_id TEXT, titre TEXT,
+        est REAL, courant REAL, mise INTEGER, solde REAL, ts TEXT)""")
+    db.commit()
+
+
+def solde_wb(session):
+    d = api_get(session, "/api/wikibidous") or {}
+    return d.get("balance")
+
+
+def scan_finissantes(session):
+    now = datetime.now(timezone.utc)
+    out = []
+    for page in range(1, 3):
+        d = api_get(session, "/api/marketplace",
+                    params={"page": page, "limit": 50, "sort": "ending_soon"})
+        if not d:
+            break
+        for a in d.get("auctions") or []:
+            if (a.get("status") or "active") != "active":
+                continue
+            if a.get("seller_id") and a.get("seller_id") == USER_ID:
+                continue
+            end = parse_iso(a.get("end_at") or "")
+            if end and end.tzinfo is None:
+                end = end.replace(tzinfo=timezone.utc)
+            if not end or end <= now or end > now + timedelta(minutes=SNIPER_FIN_MIN):
+                continue
+            out.append(a)
+        if not d.get("hasMore"):
+            break
+    return out
+
+
+def rarete_de(db, a):
+    r = a.get("snapshot_rarity") or a.get("rarity")
+    if r:
+        return r
+    card = a.get("card") or {}
+    if card.get("rarity"):
+        return card["rarity"]
+    row = db.execute("SELECT rarity FROM auctions_seen WHERE auction_id=?",
+                     (a.get("id"),)).fetchone()
+    return row[0] if row else "C"
+
+
+def tick(db, session):
+    solde = solde_wb(session)
+    if solde is None:
+        log("session_ko", note="solde indisponible (session expiree ?)")
+        return
+    if solde < SNIPER_SOLDE_MIN:
+        if time.time() - _DORMANT_TS[0] > 600:
+            _DORMANT_TS[0] = time.time()
+            log("dormant", solde=solde, seuil=SNIPER_SOLDE_MIN,
+                note="portillon : aucune mise avant " + str(SNIPER_SOLDE_MIN) + " wb")
+        return
+    cibles = scan_finissantes(session)
+    if not cibles:
+        if time.time() - _VIDE_TS[0] > 600:
+            _VIDE_TS[0] = time.time()
+            log("scan_vide", solde=solde,
+                note="aucune enchere finissant < " + str(SNIPER_FIN_MIN) + " min")
+        return
+    ops = []
+    for a in cibles:
+        aid = a.get("id")
+        if not aid or db.execute("SELECT 1 FROM sniper_seen WHERE auction_id=?",
+                                 (aid,)).fetchone():
+            continue
+        cid = a.get("card_id") or (a.get("card") or {}).get("id")
+        if not cid:
+            continue
+        est = estimate_card(db, cid, rarete_de(db, a), bool(a.get("is_shiny")))
+        if est["confidence"] < SNIPER_CONF_MIN:
+            continue
+        courant = a.get("current_bid")
+        base = int(a.get("base_amount") or 1)
+        prix_ref = int(courant) if courant is not None else base
+        if prix_ref > est["estimate"] * (1.0 - SNIPER_MARGE):
+            continue
+        mise = prix_ref + 1 if courant is not None else base
+        if mise > min(SNIPER_MAX_BID, int(solde)):
+            continue
+        card = a.get("card") or {}
+        titre = card.get("wikipedia_title") or card.get("title") or "?"
+        ops.append((est["estimate"] - mise, aid, cid, titre, est, courant, mise, solde))
+    if not ops:
+        if time.time() - _VIDE_TS[0] > 600:
+            _VIDE_TS[0] = time.time()
+            log("aucune_cible", solde=solde, scan=len(cibles),
+                note="marge/plafond non remplis sur " + str(len(cibles)) + " encheres")
+        return
+    ops.sort(key=lambda t: t[0], reverse=True)
+    _, aid, cid, titre, est, courant, mise, solde = ops[0]
+    db.execute("""INSERT OR REPLACE INTO sniper_seen(auction_id, card_id, titre,
+        est, courant, mise, solde, ts) VALUES(?,?,?,?,?,?,?,?)""",
+               (aid, cid, titre, est["estimate"], courant, mise, solde, now_iso()))
+    db.commit()
+    if not BID_OK:
+        log("would_bid", auction=aid[:8], card=cid[:8], titre=titre[:30],
+            est=est["estimate"], courant=courant, mise=mise, solde=solde,
+            note="log-only : SNIPER_BID_OK=1 dans .env pour activer la mise")
+        return
+    if not ALLOW_WRITES:
+        log("dry_run_blocked", auction=aid[:8],
+            note="WIKI_DRY_RUN=0 + WIKI_ALLOW_WRITES=1 requis pour miser")
+        return
+    res = api_post(session, "/api/marketplace/" + aid + "/bid", {"amount": mise})
+    ok = isinstance(res, dict) and not res.get("__error__") and not res.get("error")
+    log("bid" if ok else "bid_reject", auction=aid[:8], card=cid[:8], mise=mise,
+        solde=solde, detail=str(res)[:120])
+
+
+def main():
+    db = connect_db()
+    ensure_tables(db)
+    if len(sys.argv) > 1 and sys.argv[1] == "etat":
+        rows = db.execute("SELECT auction_id, titre, est, courant, mise, ts "
+                          "FROM sniper_seen ORDER BY ts DESC LIMIT 10").fetchall()
+        print("dernieres cibles vues :", len(rows))
+        for aid, titre, est, courant, mise, ts in rows:
+            print("  ", aid[:8], (titre or "?")[:32], "est=" + str(est),
+                  "courant=" + str(courant), "mise=" + str(mise), (ts or "")[:19])
+        return
+    lock = instance_unique("sniper")
+    if lock is None:
+        print("sniper deja en marche : cette instance s arrete")
+        return
+    session = make_session()
+    mode = "ACTIF (SNIPER_BID_OK=1)" if BID_OK else "log-only (format de mise non confirme)"
+    print("=== Sniper V2 - " + mode + " - portillon " + str(SNIPER_SOLDE_MIN) + " wb ===")
+    log("start", mode=mode, seuil=SNIPER_SOLDE_MIN, max_bid=SNIPER_MAX_BID, marge=SNIPER_MARGE)
+    try:
+        while True:
+            try:
+                tick(db, session)
+            except Exception as e:
+                log("erreur", detail=str(e)[:140])
+            time.sleep(LOOP_EVERY + random.uniform(-LOOP_JITTER, LOOP_JITTER))
+    except KeyboardInterrupt:
+        log("stopped")
+
+
+if __name__ == "__main__":
+    main()
