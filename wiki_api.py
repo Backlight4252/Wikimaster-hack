@@ -20,8 +20,11 @@ LOG_FILE = "log.jsonl"
 HALF_LIFE_DAYS = 14          # une vente de 14 jours pese 2x moins qu'une d'hier
 FRESH_DAYS = 30              # fenetre pour les stats du marche
 CONF_N_MAX = 5               # nb de ventes pour une confiance maximale
+POOLING_MIN_CONF = 0.4       # gate P4 : le pooling ne conduit qu'au-dessus
+POOLING_TTL = 600.0          # re-entrainement du modele pooling au plus toutes les 10 min
 RARITY_FLOOR = {"C": 5, "PC": 10, "R": 20, "SR": 30, "UR": 50, "L": 200}
 ASK_DISCOUNT = 0.5
+_pooling_cache = {"model": None, "t": 0.0}
 
 
 def load_env():
@@ -271,9 +274,47 @@ def _hedonic_estimate(db, card_id, rarity):
             "confidence": conf}
 
 
+def _pooling_estimate(db, card_id, rarity):
+    """Modele P3 (modele_prix2) : pooling bayesien + tendance, fourchette P10/P50/P90.
+    Gated P4 : ne conduit que si la carte a des ventes propres (source pooling)
+    ET une confiance >= POOLING_MIN_CONF, sinon None (la cascade garde la main).
+    Le modele est re-entraine au plus toutes les POOLING_TTL secondes."""
+    import modele_prix2
+    try:
+        now_s = time.time()
+        if _pooling_cache["model"] is None or now_s - _pooling_cache["t"] > POOLING_TTL:
+            _pooling_cache["model"] = modele_prix2.entrainer(db)
+            _pooling_cache["t"] = now_s
+        model = _pooling_cache["model"]
+        if model is None:
+            return None
+        q = modele_prix2.predict_db(model, db, card_id, rarity)
+    except Exception:
+        return None
+    if q.get("source") != "pooling" or not q.get("n"):
+        return None
+    newest = db.execute("SELECT MAX(settled_at) FROM sales_cache "
+                        "WHERE card_id=? AND final_price > 0", (card_id,)).fetchone()[0]
+    dt = parse_iso(newest or "")
+    age = (datetime.now(timezone.utc) - dt).days if dt else None
+    conf = confidence_score(q["n"], age)
+    if conf < POOLING_MIN_CONF:
+        return None
+    return {"estimate": round(q["p50"], 1),
+            "source": "pooling(n=%s,w=%s)" % (q["n"], q["w_eff"]),
+            "confidence": round(conf, 2),
+            "p10": round(q["p10"], 1), "p90": round(q["p90"], 1)}
+
+
 def estimate_card(db, card_id: str, rarity: str, is_shiny: bool = False) -> dict:
-    """Cascade : ventes recentes de la carte -> etat du marche -> plancher."""
+    """Cascade : pooling (gated) -> ventes recentes de la carte -> etat du marche -> plancher."""
     now = datetime.now(timezone.utc)
+
+    # Niveau 1 bis (P4) : pooling P3, gated. Il ne conduit que s'il a assez de
+    # ventes propres et fraiches ; sinon la cascade historique continue.
+    p = _pooling_estimate(db, card_id, rarity)
+    if p:
+        return p
 
     # Niveau 1 : ventes de CETTE carte (base locale, alimentee par analyse_marche)
     rows = db.execute(
