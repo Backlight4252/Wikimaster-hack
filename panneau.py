@@ -33,7 +33,6 @@ CHAINE_HEURES = 6
 MIN_VENTES_14J = 3
 
 TRAD = {
-    "vente_manuelle": "Vente ajoutée manuellement depuis le panneau — comptée dans le Gain réalisé et visible dans Ventes terminées.",
     "session_ok": "Session valide — le robot s'est bien authentifié auprès du site (cookie accepté).",
     "session_failed": "Session expirée (401) — le cookie a été refusé ; lance refresh_cookie.py pour un cookie frais.",
     "session_expired": "Session expirée — le robot s'arrête proprement en attendant un cookie frais.",
@@ -226,32 +225,6 @@ def _ensure(db):
         db.execute("ALTER TABLE proposals ADD COLUMN prio INTEGER DEFAULT 0")
     db.commit()
 
-
-
-def do_vente_manuelle(q):
-    titre = str(q.get("titre") or "").strip()
-    try:
-        prix = float(q.get("prix"))
-    except (TypeError, ValueError):
-        return {"err": "prix invalide"}
-    if not titre or prix <= 0:
-        return {"err": "titre et prix (> 0) obligatoires"}
-    db = connect_db()
-    _ensure(db)
-    ts = now_iso()
-    nid = "manuel:" + os.urandom(8).hex()
-    db.execute("INSERT OR IGNORE INTO ventes_site(nid, titre, prix, ts) VALUES(?,?,?,?)",
-               (nid, titre, prix, ts))
-    db.execute("INSERT OR IGNORE INTO flux_wb(nid, type_n, titre, montant, ts) VALUES(?,?,?,?,?)",
-               (nid, "vente", titre, prix, ts))
-    db.execute("UPDATE proposals SET status='sold', final_price=?, sold_at=? "
-               "WHERE title=? AND status IN ('expiree','listed','accepted')", (prix, ts, titre))
-    db.execute("UPDATE proposals SET final_price=?, sold_at=? "
-               "WHERE title=? AND status='sold' AND final_price IS NULL", (prix, ts, titre))
-    db.commit()
-    db.close()
-    log("vente_manuelle", titre=titre, prix=prix)
-    return {"ok": True}
 
 
 def _hloc(ts):
@@ -761,8 +734,6 @@ class H(BaseHTTPRequestHandler):
             self._json(do_reorder(q))
         elif self.path == "/api/action":
             self._json(do_action(q))
-        elif self.path == "/api/vente_manuelle":
-            self._json(do_vente_manuelle(q))
         else:
             self._json({"err": "route inconnue"}, 404)
 
@@ -980,16 +951,11 @@ setInterval(nxtTick,1000);
 function restaureLog(){if(!openLog)return;let p=document.getElementById('rlog-'+openLog);if(!p){openLog=null;return}
 p.style.display='';post('/api/action',{type:'robot_log',robot:openLog}).then(j=>{p.textContent=(j.fichier?j.fichier+'\n':'')+((j.lignes||[]).join('\n')||'(vide)')})}
 function out(){sessionStorage.clear();location.reload()}
-async function venteManuelle(btn){let t=($('#vmT')||{}).value||'';let p=parseFloat(($('#vmP')||{}).value);
-if(!t||!(p>0)){btn.textContent='Titre + prix > 0';setTimeout(()=>{btn.textContent='Ajouter'},2000);return}
-let j=await post('/api/vente_manuelle',{titre:t,prix:p});
-if(j&&j.ok){btn.textContent='\u2713 Vente ajout\u00e9e';$('#vmT').value='';$('#vmP').value='';setTimeout(()=>{btn.textContent='Ajouter'},1600);load()}
-else{btn.textContent=(j&&j.err)?j.err:'Erreur';setTimeout(()=>{btn.textContent='Ajouter'},2200)}}
 async function post(p,b){let r=await fetch(p,{method:'POST',headers:{'X-Auth':tok,'Content-Type':'application/json'},body:JSON.stringify(b)});
 if(r.status==401){out();return{}}return r.json()}
 function arm(btn,fn){let old=btn.textContent;if(btn.dataset.armed){btn.dataset.armed='';btn.classList.remove('armed');btn.disabled=true;fn().then(()=>load())}
 else{btn.dataset.armed='1';btn.classList.add('armed');btn.textContent='Confirmer ?';setTimeout(()=>{btn.textContent=old;btn.classList.remove('armed');delete btn.dataset.armed},2600)}}
-function busy(){return !!document.querySelector('.btn.armed,[data-armed="1"]')||!!(document.activeElement&&document.activeElement.tagName=='INPUT'&&document.activeElement.closest('#main'))}
+function busy(){return !!document.querySelector('.btn.armed,[data-armed="1"]')}
 function deltaPort(){if(!S||!S.vu_total||!S.portfolio.total)return null;return S.portfolio.total-S.vu_total}
 let SPK=null;
 function drawSpark(hi){let c=document.getElementById('spark');if(!c||!S)return;let dpr=window.devicePixelRatio||1;let fl=t=>t.length>10?t.slice(5,10)+' '+t.slice(11,16):t.slice(5);
@@ -1031,7 +997,7 @@ return '<div class="hero glass"><div><div class="lab">Valeur estimée du portefe
 (d==null?'':'<div class="delta '+(d>=0?'up':'dn')+'">'+(d>=0?'▲ +':'▼ ')+n(Math.round(d))+' wb <span class="when">depuis ton dernier « marquer comme vu » ('+h(ecart())+')</span></div>')+
 '</div><div style="text-align:right"><button class="btn gh" onclick="post(&quot;/api/action&quot;,{type:&quot;vu&quot;}).then(load)">Marquer comme vu</button>'+
 '<div class="note">Clique pour figer la valeur actuelle : le delta mesure ensuite ton gain/perte depuis ce point (imédiat, sans confirmation).</div>'+
-'<div class="note" style="margin-top:4px">Gain r\u00e9alis\u00e9 (reventes - achats, pertes incluses ; cartes de paquets comptent au prix de vente entier) : <b style="color:'+(S.gain_realise>=0?'var(--acc2)':'#ff9d9d')+'">'+(S.gain_realise>=0?'+':'')+n(S.gain_realise)+' wb</b></div>'+'<div class="note" style="margin-top:8px">Vente manuelle (vendue hors bot) : <input id="vmT" placeholder="Titre exact de la carte" style="width:230px;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:8px;color:var(--txt);padding:3px 8px;font-size:12px"> <input id="vmP" type="number" min="0" step="0.1" placeholder="prix" style="width:70px;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:8px;color:var(--txt);padding:3px 8px;font-size:12px"> wb <button class="btn" onclick="venteManuelle(this)">Ajouter</button></div></div></div>'}
+'<div class="note" style="margin-top:4px">Gain r\u00e9alis\u00e9 (reventes - achats, pertes incluses ; cartes de paquets comptent au prix de vente entier) : <b style="color:'+(S.gain_realise>=0?'var(--acc2)':'#ff9d9d')+'">'+(S.gain_realise>=0?'+':'')+n(S.gain_realise)+' wb</b></div></div></div>'}
 function render(){
 if(!S)return;$('#nav').style.display='flex';$('#main').style.display='block';$('#login').style.display='none';
 $('#bval').textContent=S.pending.length;$('#bacc').textContent=S.accepted.length;$('#bven').textContent=S.listings.length;
