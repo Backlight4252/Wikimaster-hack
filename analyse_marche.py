@@ -7,7 +7,6 @@ from datetime import datetime, timedelta, timezone
 from wiki_api import (api_get, compute_market_state, connect_db, estimate_card,
                       log, make_session, now_iso, parse_iso)
 
-SELL_THRESHOLD = 100.0
 MIN_CONFIDENCE = 0.4
 SCAN_PAGES = 6
 COLLECTION_LIMIT = 50
@@ -181,21 +180,18 @@ def potential_score(pv, q, rarity, shiny, liq, trend):
 
 
 def decide(est, conf, copies, potential, trend, liq):
+    """Reco sans seuil de prix : on vend ce qui n'a plus de potentiel, on garde le reste."""
     if est is None:
         return "hold", "no-data"
     if conf < MIN_CONFIDENCE:
         return "hold", "low-confidence"
-    if est >= SELL_THRESHOLD and copies > 1:
+    if copies > 1:
         return "sell", "duplicate"
-    if est >= SELL_THRESHOLD and potential >= 70 and trend >= 0.55:
+    if potential >= 70 and trend >= 0.55:
         return "hold", "strong-potential-rising"
-    if est >= SELL_THRESHOLD and potential < 40:
+    if potential < 40:
         return "sell", "low-potential"
-    if est >= SELL_THRESHOLD:
-        return "hold", "watch-margin"
-    if est >= 0.8 * SELL_THRESHOLD and liq >= 0.5:
-        return "watch", "near-threshold-liquid"
-    return "hold", "below-threshold"
+    return "hold", "watch-margin"
 
 
 def _flat_card(e):

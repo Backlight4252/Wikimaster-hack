@@ -12,7 +12,7 @@ from wiki_api import (ALLOW_WRITES, DRY_RUN, USER_ID, api_get, api_post,
                       connect_db, estimate_card, log, now_iso, parse_iso, make_session)
 
 MAX_CONCURRENT = 5
-SELL_THRESHOLD = 100        # wb : pas de vente en dessous
+FILE_MAX = 20               # plafond de la file de propositions en attente
 MIN_CONFIDENCE = 0.4        # 0 a 1 : en dessous, on attend plus de donnees
 DURATION_MIN = 60
 STRATEGY = "optimal"        # quick=0.90, optimal=1.00, patient=1.15
@@ -60,15 +60,10 @@ def best_ask(db, rarity):
 
 
 def pick_duration(db, rarity):
-    n = db.execute("SELECT COUNT(*) FROM auctions_seen WHERE status='active' AND rarity=?",
-                   (rarity,)).fetchone()[0]
-    if n > 40:
-        return 30
-    if n > 15:
-        return 60
-    if n > 5:
-        return 180
-    return 360
+    """Durees courtes (phase de test) : 10 min si la rarete est liquide, sinon 30."""
+    if rarity_liq(db, rarity) >= 0.5:
+        return 10
+    return 30
 
 
 def rarity_liq(db, rarity):
@@ -140,16 +135,22 @@ def sales_tick(db, session):
         if not c.get("id"):
             continue
         e = estimate_card(db, c["id"], c.get("rarity", "C"))
-        if e["estimate"] < SELL_THRESHOLD or e["confidence"] < MIN_CONFIDENCE:
+        if e["confidence"] < MIN_CONFIDENCE:
             continue
         liq = rarity_liq(db, c.get("rarity", "C"))
-        scored.append((e["estimate"] * (0.25 + 0.75 * liq), e, c))
+        prow = db.execute("SELECT potential FROM collection_analytics WHERE card_id=?",
+                          (c["id"],)).fetchone()
+        pot = prow[0] if prow and prow[0] is not None else 50.0
+        scored.append((e["estimate"] * (0.25 + 0.75 * liq) * (1.0 - 0.6 * pot / 100.0), e, c, pot))
     scored.sort(key=lambda t: t[0], reverse=True)
     if not scored:
-        log("sales_tick", note="aucun candidat au seuil")
+        log("sales_tick", note="aucun candidat")
         return
 
-    for s, est, card in scored:
+    for s, est, card, pot in scored:
+        if db.execute("SELECT COUNT(*) FROM proposals WHERE status='pending'").fetchone()[0] >= FILE_MAX:
+            log("sales_tick", note="file pleine (" + str(FILE_MAX) + "), le reste attend")
+            break
         rarity = card.get("rarity", "C")
         price = compute_base_price(db, est, rarity)
         duration = pick_duration(db, rarity)
@@ -164,7 +165,7 @@ def sales_tick(db, session):
              round(s, 1), now_iso()))
         db.commit()
         log("proposal_queued", card=card["id"][:8], rarity=rarity, est=est["estimate"],
-            base_price=price, duration=duration, score=round(s, 1))
+            base_price=price, duration=duration, score=round(s, 1), pot=pot)
 
 
 

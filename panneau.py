@@ -20,6 +20,7 @@ VU_FILE = os.path.join(BASE, ".panneau_vu.json")
 
 _tokens = set()
 _balance = {"t": 0.0, "val": None}
+_cards_cache = {"t": 0.0, "d": {}}
 
 TRAD = {
     "session_ok": "Session valide — le robot a bien authentifié.",
@@ -80,6 +81,56 @@ def trad_event(ev):
     return TRAD.get(ev, ev)
 
 
+def cards_index(session):
+    """Index card_id -> (image, wiki, atk/def) depuis /api/my-collection. Cache 5 min."""
+    now = time.time()
+    if _cards_cache["d"] and now - _cards_cache["t"] < 300:
+        return _cards_cache["d"]
+    out = {}
+    for page in range(8):
+        d = api_get(session, "/api/my-collection",
+                    params={"page": page, "stats": 0, "sort": "rarity"})
+        items = (d or {}).get("collection") or []
+        for item in items:
+            c = item.get("card") or item
+            out[c.get("id")] = {
+                "img": c.get("image_url"), "wiki": c.get("wikipedia_url"),
+                "atk": c.get("atk") if c.get("atk") is not None else c.get("attack"),
+                "df": c.get("def") if c.get("def") is not None else c.get("defense"),
+                "pv": c.get("pageviews"), "q": c.get("q_score")}
+        if len(items) < 50:
+            break
+    if out:
+        _cards_cache["d"] = out
+        _cards_cache["t"] = now
+    return out
+
+
+def card_detail(card_id):
+    """Fiche carte : analytics + ventes + historique de prix, tout en local (bot.db)."""
+    db = connect_db()
+    a = db.execute("""SELECT title, rarity, is_shiny, q_score, pageviews, copies, est_now,
+        potential, recommendation FROM collection_analytics WHERE card_id=?""",
+                   (card_id,)).fetchone()
+    sales = db.execute("""SELECT final_price, settled_at, is_shiny FROM sales_cache
+        WHERE card_id=? ORDER BY settled_at DESC LIMIT 25""", (card_id,)).fetchall()
+    hist = db.execute("""SELECT bucket, start, avg, min, max, count FROM price_history
+        WHERE card_id=? ORDER BY start""", (card_id,)).fetchall()
+    p = db.execute("""SELECT status, base_price, duration_min, proposed_at FROM proposals
+        WHERE card_id=? ORDER BY proposed_at DESC LIMIT 1""", (card_id,)).fetchone()
+    db.close()
+    try:
+        meta = cards_index(make_session()).get(card_id) or {}
+    except Exception:
+        meta = {}
+    return {"id": card_id, "title": (a[0] if a else card_id[:8]), "rarity": (a[1] if a else "?"),
+            "shiny": bool(a[2]) if a else False, "q": (a[3] if a else None),
+            "pv": (a[4] if a else None), "copies": (a[5] if a else None),
+            "est": (a[6] if a else None), "pot": (a[7] if a else None),
+            "reco": (a[8] if a else None), "sales": sales, "hist": hist,
+            "prop": p, "meta": meta}
+
+
 def _ensure(db):
     db.execute("CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT, title TEXT, rarity TEXT, est REAL, conf REAL, base_price REAL, duration_min INTEGER, score REAL, proposed_at TEXT, status TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS collection_value_history(snapshot_date TEXT PRIMARY KEY, total REAL, n_cards INTEGER)")
@@ -98,7 +149,7 @@ def compute_state():
                       "ORDER BY snapshot_date DESC LIMIT 30").fetchall()
     st["portfolio"] = {"hist": hist[::-1], "total": hist[0][1] if hist else None,
                        "n_cards": hist[0][2] if hist else None}
-    st["top"] = db.execute("""SELECT title, rarity, is_shiny, est_now, copies, potential, recommendation
+    st["top"] = db.execute("""SELECT title, rarity, is_shiny, est_now, copies, potential, recommendation, card_id
         FROM collection_analytics ORDER BY est_now*copies DESC LIMIT 8""").fetchall()
     st["pending"] = db.execute("""SELECT id, card_id, title, rarity, est, conf, base_price, duration_min,
         score, proposed_at FROM proposals WHERE status='pending' ORDER BY score DESC LIMIT 30""").fetchall()
@@ -258,6 +309,9 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/state" and self._auth():
             self._json(compute_state())
             return
+        if self.path.startswith("/api/card/") and self._auth():
+            self._json(card_detail(self.path[len("/api/card/"):]))
+            return
         self._json({"err": "non autorise"}, 401)
 
     def do_POST(self):
@@ -410,6 +464,21 @@ padding:13px;font-size:24px;letter-spacing:14px;text-align:center;text-indent:14
 .lcard .btn{width:100%;padding:13px;font-size:15px}
 #lerr{color:#ff9d9d;margin-top:12px;min-height:16px}
 input{font-family:inherit}
+.fiche{position:fixed;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);backdrop-filter:blur(6px)}
+.fbox{width:min(760px,94vw);max-height:88vh;overflow-y:auto;padding:24px 26px;border-radius:24px;display:flex;gap:20px;flex-wrap:wrap}
+.fimg{width:190px;height:250px;border-radius:16px;object-fit:cover;background:#171a17;border:1px solid var(--line);flex:none}
+.fimg.ph{display:flex;align-items:center;justify-content:center;font-size:44px;color:#2c312c}
+.fbody{flex:1;min-width:260px}
+.fbody h2{font-size:20px;letter-spacing:-.3px;margin-bottom:8px}
+.fstats{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 14px}
+.fsec{font-size:11px;text-transform:uppercase;letter-spacing:.9px;color:var(--mut);margin:14px 0 6px}
+.frow{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.04);font-size:13px}
+.frow span:last-child{font-weight:600}
+.fclose{position:absolute;top:14px;right:16px;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:10px;
+color:var(--txt);width:32px;height:32px;cursor:pointer;font-size:15px}
+.fbox{position:relative}
+.tclick{cursor:pointer}
+.tclick:hover{color:var(--acc2)}
 @media(max-width:820px){nav{width:70px}nav a span.tx,.logo small,nav .foot{display:none}.logo{font-size:17px}}
 </style></head><body>
 <div id="login"><div class="lcard glass">
@@ -469,7 +538,7 @@ x.beginPath();d.forEach((v,i)=>i?x.lineTo(px(i),py(v)):x.moveTo(px(i),py(v)));
 x.strokeStyle='#31c46f';x.lineWidth=2.2;x.lineJoin='round';x.stroke();
 let lx=px(d.length-1),ly=py(d[d.length-1]);x.beginPath();x.arc(lx,ly,3.6,0,7);x.fillStyle='#7ce8a8';x.fill()}
 function topTable(rows){return '<table><tr><th>Carte</th><th>Rareté</th><th>Est.</th><th>Copies</th><th>Potentiel</th></tr>'+
-rows.map(t=>'<tr><td><b>'+h(t[0])+'</b>'+(t[2]?' <span class="shiny">✦</span>':'')+'</td><td>'+rt(t[1])+'</td><td style="color:var(--or)">'+n(t[3])+'</td><td>'+n(t[4])+'</td><td>'+(t[5]>0?'+':'')+n(t[5])+'</td></tr>').join('')+'</table>'}
+rows.map(t=>'<tr><td><b class="tclick" data-fiche="'+h(t[7])+'">'+h(t[0])+'</b>'+(t[2]?' <span class="shiny">✦</span>':'')+'</td><td>'+rt(t[1])+'</td><td style="color:var(--or)">'+n(t[3])+'</td><td>'+n(t[4])+'</td><td>'+(t[5]>0?'+':'')+n(t[5])+'</td></tr>').join('')+'</table>'}
 function hero(){let d=deltaPort();
 return '<div class="hero glass"><div><div class="lab">Valeur estimée du portefeuille</div>'+
 '<div class="big">'+n(S.portfolio.total)+' wb</div>'+
@@ -496,14 +565,14 @@ m.innerHTML=top+human+hero()+
 else if(tab=='val'){
 m.innerHTML=top+human+'<div class="note" style="margin-bottom:14px">✓ <b>Accepter</b> = la carte rejoint la file, l’algo la listera au meilleur moment (aucun délai max) · ⚡ <b>Express</b> = mise en vente immédiate 10 min · ✗ <b>Non</b> = refus définitif (blacklist par ID)</div>'+
 (S.pending.length?'':'<div class="empty glass" style="margin-top:14px"><div class="sym">✓</div>Rien à valider pour le moment.<br>Les nouvelles propositions arrivent ici automatiquement.</div>')+
-S.pending.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl">'+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
+S.pending.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
 '<div class="det"><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">conf '+p[5]+'</span><span class="chip">départ '+n(p[6])+' wb</span><span class="chip">durée '+(p[7]??60)+' min</span><span class="chip" style="color:var(--acc2)">score '+p[8]+'</span></div></div>'+
 '<div class="pc-a"><button class="btn ok" data-val="'+p[0]+'" data-act="ok" data-mode="defaut">✓ Accepter</button>'+
 '<button class="btn gh" data-val="'+p[0]+'" data-act="ok" data-mode="express">⚡ Express</button>'+
 '<button class="btn dg" data-val="'+p[0]+'" data-act="non">✗ Non</button></div></div>').join('')}
 else if(tab=='acc'){
 m.innerHTML=top+human+(S.accepted.length?'':'<div class="empty glass"><div class="sym">⏳</div>File vide — accepte des cartes dans « À valider ».</div>')+
-S.accepted.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl">'+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
+S.accepted.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
 '<div class="det"><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">départ '+n(p[5])+' wb</span><span class="chip">depuis '+(p[8]||'').slice(11,16)+'</span></div></div>'+
 '<div class="pc-a"><span class="chip" style="color:var(--acc2)">l’algo liste dès qu’un slot se libère</span></div></div>').join('')}
 else if(tab=='opp'){
@@ -529,9 +598,53 @@ S.listings.map(l=>'<tr><td><code>'+h(l[0]).slice(0,8)+'…</code></td><td>'+n(l[
 }
 function sysAct(btn,type,id){arm(btn,()=>post('/api/action',{type:type,id:id}).then(j=>{
 if(j.err)alert(j.err);else if(j.ok&&j.cartes)alert(j.ok+' : '+j.cartes.join(' | '))}))}
+async function fiche(id){let r=await fetch('/api/card/'+id,{headers:{'X-Auth':tok}});let c=await r.json();
+if(c.err){alert(c.err);return}
+let old=document.querySelector('.fiche');if(old)old.remove();
+let m=c.meta||{};
+let img=m.img?'<img class="fimg" src="'+h(m.img)+'">':'<div class="fimg ph">?</div>';
+let rows='';
+function row(l,v){return v==null?'':'<div class="frow"><span>'+l+'</span><span>'+v+'</span></div>'}
+rows+=row('Rareté',rt(c.rarity)+(c.shiny?' <span class="shiny">✦ shiny</span>':''));
+rows+=row('Estimation actuelle',c.est==null?'':'<b style="color:var(--or)">'+n(c.est)+' wb</b>');
+rows+=row('Potentiel de croissance',c.pot==null?'':n(c.pot)+'/100');
+rows+=row('Recommandation du bot',c.reco?h(c.reco):'—');
+rows+=row('Exemplaires en collection',n(c.copies));
+rows+=row('Vues Wikipédia',n(c.pv??m.pv));
+rows+=row('Score de qualité',n(c.q??m.q));
+if(m.atk!=null||m.df!=null)rows+=row('Attaque / Défense',(m.atk??'—')+' / '+(m.df??'—'));
+let sales=(c.sales||[]);
+let slist=sales.length?'<div class="fsec">Dernières ventes réelles</div>'+sales.map(s=>
+'<div class="frow"><span>'+(s[1]||'').slice(0,16).replace('T',' ')+'</span><span style="color:var(--acc2)">'+n(s[0])+' wb <span class="evtag">('+h(s[2]||'')+')</span></span></div>').join('')
+:'<div class="note">Aucune vente enregistrée pour cette carte.</div>';
+let wiki=m.wiki?'<a href="'+h(m.wiki)+'" target="_blank" style="color:var(--acc2);font-size:13px">Article Wikipédia ↗</a>':'';
+let d=document.createElement('div');d.className='fiche';
+d.innerHTML='<div class="fbox glass"><button class="fclose" data-close="1">✕</button>'+img+
+'<div class="fbody"><h2>'+h(c.title)+(c.shiny?' <span class="shiny">✦</span>':'')+'</h2>'+wiki+
+'<div class="fstats">'+rt(c.rarity)+'</div>'+rows+
+'<div class="fsec">Historique des prix</div><div class="sparkwrap glass" style="padding:10px"><canvas id="fchart"></canvas></div>'+
+slist+'</div></div>';
+d.onclick=e=>{if(e.target===d||e.target.closest&&e.target.closest('[data-close]'))d.remove()};
+document.body.appendChild(d);fchart(c,sales)}
+function fchart(c,sales){let cv=document.getElementById('fchart');if(!cv)return;let dpr=window.devicePixelRatio||1;
+let w=cv.clientWidth||600,ht=120;cv.width=w*dpr;cv.height=ht*dpr;let x=cv.getContext('2d');x.scale(dpr,dpr);x.clearRect(0,0,w,ht);
+let pts=(sales||[]).map(s=>({t:new Date(s[1]).getTime(),p:s[0]})).filter(p=>p.p!=null&&p.t).sort((a,b)=>a.t-b.t);
+let hb=(c.hist||[]).filter(r=>r[0]=='weekly'&&r[2]!=null).map(r=>({t:new Date(r[1]).getTime(),p:r[2]}));
+let all=pts.concat(hb);if(all.length<2){x.fillStyle='#8b958b';x.font='12px system-ui';x.fillText('Pas encore d historique — la sonde price-history le remplira.',12,ht/2);return}
+let mn=Math.min(...all.map(p=>p.p)),mx=Math.max(...all.map(p=>p.p)),pad=(mx-mn)*0.15||1;mn-=pad;mx+=pad;
+let t0=all[0].t,t1=all[all.length-1].t||t0+1;
+let px=t=>12+(w-24)*(t-t0)/(t1-t0),py=v=>ht-14-(ht-26)*(v-mn)/(mx-mn);
+if(hb.length>1){x.beginPath();hb.forEach((p,i)=>i?x.lineTo(px(p.t),py(p.p)):x.moveTo(px(p.t),py(p.p)));
+x.strokeStyle='rgba(232,195,74,.55)';x.lineWidth=1.6;x.stroke()}
+if(pts.length){x.beginPath();pts.forEach((p,i)=>i?x.lineTo(px(p.t),py(p.p)):x.moveTo(px(p.t),py(p.p)));
+x.strokeStyle='#31c46f';x.lineWidth=2.2;x.stroke();
+pts.forEach(p=>{x.beginPath();x.arc(px(p.t),py(p.p),2.8,0,7);x.fillStyle='#7ce8a8';x.fill()})}
+x.fillStyle='#8b958b';x.font='10px system-ui';x.fillText(n(Math.round(mx-pad))+' wb',4,10);x.fillText(n(Math.round(mn+pad))+' wb',4,ht-2)}
 function val(btn,id,action,mode){arm(btn,()=>post('/api/validate',{id:id,action:action,mode:mode}))}
 document.querySelectorAll('nav a').forEach(a=>a.onclick=()=>{tab=a.dataset.t;render()});
-document.addEventListener('click',function(e){let b=e.target.closest('[data-val]');
+document.addEventListener('click',function(e){let f=e.target.closest('[data-fiche]');
+if(f){fiche(f.dataset.fiche);return}
+let b=e.target.closest('[data-val]');
 if(b){val(b,+b.dataset.val,b.dataset.act,b.dataset.mode);return}
 b=e.target.closest('[data-sys]');if(b)sysAct(b,b.dataset.sys,b.dataset.id)});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState=='visible')load()});

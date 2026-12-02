@@ -13,8 +13,10 @@ manuelle), détecteur de flips/snipes et dashboard local.
 2. `wiki_api.py` estime chaque carte par cascade : ventes réelles de la carte
    (médiane pondérée, demi-vie 14 j, IQR) → état du marché × 0.5 → modèle
    hédonique entraîné → plancher par rareté.
-3. `ventes_auto.py` score les cartes candidates (est ≥ 100 wb, conf ≥ 0.4) et
-   crée des **propositions** en base. Rien n'est POSTé sans commande manuelle :
+3. `ventes_auto.py` score les cartes candidates (conf ≥ 0.4, **sans seuil de
+   prix** : score = estimation × liquidité × (1 − potentiel de croissance), file
+   plafonnée à 20, durées courtes 10/30 min) et crée des **propositions** en
+   base. Rien n'est POSTé sans commande manuelle :
    - `python ventes_auto.py liste` — file d'attente
    - `python ventes_auto.py ok <prefixe>` — liste réellement la carte
    - `python ventes_auto.py non <prefixe>` — refuse
@@ -35,6 +37,9 @@ manuelle), détecteur de flips/snipes et dashboard local.
      actions système (stopper/relancer les robots, ouvrir un paquet, annuler une
      enchère) avec double confirmation, bannière rouge cliquable si vérification
      humaine requise.
+   - **Fiche carte** : clique sur n'importe quel titre de carte — image, lien
+     Wikipédia, estimation, potentiel, historique de prix (graphique) et
+     dernières ventes réelles.
    - Accès protégé par PIN (`PANEL_PIN` dans `.env`, 1234 par défaut).
 
 ## Lancement (Windows 11, PowerShell 7)
@@ -49,7 +54,8 @@ manuelle), détecteur de flips/snipes et dashboard local.
 
 Chaîne de maintenance : `refresh_cookie.py` (recrée le token depuis les cookies
 Firefox), `historique_prix.py` + `sales_from_history.py` (enrichit le cache de
-ventes), `entrainer_modele.py` (régression ridge pur Python), `flip_scan.py`.
+ventes), `entrainer_modele.py` (régression ridge pur Python), `flip_scan.py`,
+`analyse_horaire.py` (histogramme des ventes par heure → heures chaudes).
 
 ## Sécurité
 
