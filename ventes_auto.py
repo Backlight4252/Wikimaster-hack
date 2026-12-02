@@ -14,8 +14,8 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from wiki_api import (ALLOW_WRITES, DRY_RUN, ENV, USER_ID, api_get, api_post,
-                      connect_db, estimate_card, instance_unique, log, now_iso,
-                      parse_iso, make_session)
+                      check_stop, connect_db, estimate_card, instance_unique,
+                      log, now_iso, parse_iso, make_session)
 
 MAX_CONCURRENT = 5
 AUTO_LISTE = ENV.get("AUTO_LISTE", "0") == "1"   # 1 = l algo liste seul les meilleures cartes (sans attente de ok)
@@ -75,7 +75,8 @@ def pick_duration(db, rarity):
 
 def rarity_liq(db, rarity):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
-    row = db.execute("SELECT COUNT(*) FROM sales_cache WHERE rarity=? AND settled_at>=?",
+    row = db.execute("""SELECT COUNT(*) FROM sales_cache WHERE rarity=? AND settled_at>=?
+                     AND (source IS NULL OR source != 'price_history')""",
                      (rarity, cutoff)).fetchone()
     return min(1.0, row[0] / 10.0)
 
@@ -158,6 +159,8 @@ def owned_map(session):
 
 
 _FILE_PLEINE_TS = [0.0]
+_ABSENCES = {}          # auction_id -> nb d'absences consecutives confirmees
+ABSENCES_REQUISES = 2   # une absence simple dans une liste API ne prouve rien
 _HUMAN_TS = [0.0]
 HUMAN_PAUSE = 5 * 60    # pause apres un 403 human_verification_required (captcha site) : retry 5 min apres
 CAPTCHA_VU = "captcha_vu.flag"   # mémorise l episode captcha a travers les redemarrages
@@ -320,9 +323,18 @@ def monitor_listings(db, session):
         age_min = ((datetime.now(timezone.utc) - debut).total_seconds() / 60
                    if debut and debut.tzinfo else None)
         fini = bool(st_a and st_a not in ("active", "settled", "settled_sold"))
+        if st_a == "active":
+            _ABSENCES[aid] = 0   # le serveur confirme l'enchere : compteur d'absences rearme
         if not fini and (a is None or "status" not in a) and age_min is not None:
             if mine is not None:
-                fini = (age_min > 2 and aid not in selling) or age_min > (dur or 0) + 10
+                # absence dans 'selling' : preuve faible, il faut plusieurs
+                # confirmations consecutives avant d'archiver (AUD-09).
+                if aid not in selling and age_min > 2:
+                    _ABSENCES[aid] = _ABSENCES.get(aid, 0) + 1
+                else:
+                    _ABSENCES[aid] = 0
+                fini = _ABSENCES.get(aid, 0) >= ABSENCES_REQUISES \
+                    or age_min > (dur or 0) + 10
             else:
                 fini = age_min > (dur or 0) + 60
         if not fini and st_a == "active" and age_min is not None \
@@ -556,9 +568,12 @@ def main():
     log("session_ok", balance=bal.get("balance"))
     try:
         while True:
-            sales_tick(db, session)
-            monitor_listings(db, session)
-            check_notifications(session)
+            if check_stop():
+                log("stopped", note="stop.txt : robot en pause (propositions conservees)")
+            else:
+                sales_tick(db, session)
+                monitor_listings(db, session)
+                check_notifications(session)
             marque = captcha_resolu_ts()
             fin = time.time() + LOOP_EVERY + random.uniform(-LOOP_JITTER, LOOP_JITTER)
             while time.time() < fin:

@@ -7,8 +7,9 @@ aucune mise, un simple log periodique. Au-dessus du portillon :
     (marge 40 % par defaut), mise <= SNIPER_MAX_BID (5 wb), mise <= solde
   - UNE seule mise par cycle, jamais deux fois sur la meme enchere (sniper_seen)
 Format du POST de mise CONFIRME par HAR (clean_ du 26-12-02 19:04) :
-POST /api/marketplace/{id}/bid {"amount": N}. Desactive avec SNIPER_BID_OK=0
-dans .env (retour en log-only sniper_would_bid, aucun POST).
+POST /api/marketplace/{id}/bid {"amount": N}. DESACTIVE PAR DEFAUT : il faut
+SNIPER_BID_OK=1 dans .env (opt-in dedie, distinct du verrou global) pour
+autoriser les mises ; sinon le robot reste en veille log-only (would_bid).
 """
 import random
 import sys
@@ -16,9 +17,9 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import wiki_api
-from wiki_api import (ALLOW_WRITES, ENV, USER_ID, api_get, api_post, connect_db,
-                      estimate_card, instance_unique, now_iso, parse_iso,
-                      make_session)
+from wiki_api import (ALLOW_WRITES, ENV, USER_ID, api_get, api_post, check_stop,
+                      connect_db, estimate_card, instance_unique, now_iso,
+                      parse_iso, make_session)
 
 SNIPER_SOLDE_MIN = int(ENV.get("SNIPER_SOLDE_MIN", "100"))
 SNIPER_MAX_BID = int(ENV.get("SNIPER_MAX_BID", "5"))
@@ -27,7 +28,9 @@ SNIPER_CONF_MIN = 0.5
 SNIPER_FIN_MIN = 10
 LOOP_EVERY = 120
 LOOP_JITTER = 30
-BID_OK = ENV.get("SNIPER_BID_OK", "1") == "1"
+# Double opt-in explicite : SNIPER_BID_OK vaut 0 par defaut. Lever le verrou
+# global WIKI_ALLOW_WRITES ne suffit JAMAIS a autoriser les mises.
+BID_OK = ENV.get("SNIPER_BID_OK", "0") == "1"
 _DORMANT_TS = [0.0]
 _VIDE_TS = [0.0]
 _VUS = set()
@@ -87,6 +90,16 @@ def rarete_de(db, a):
     return row[0] if row else "C"
 
 
+def mise_max(solde):
+    """Plafond de mise : jamais au-dela du plafond configure NI dans la reserve.
+    La reserve (SNIPER_SOLDE_MIN) protege la tresorerie du compte principal."""
+    try:
+        dispo = int(solde) - SNIPER_SOLDE_MIN
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(SNIPER_MAX_BID, dispo))
+
+
 def tick(db, session):
     solde = solde_wb(session)
     if solde is None:
@@ -123,7 +136,7 @@ def tick(db, session):
         if prix_ref > est["estimate"] * (1.0 - SNIPER_MARGE):
             continue
         mise = prix_ref + 1 if courant is not None else base
-        if mise > min(SNIPER_MAX_BID, int(solde)):
+        if mise > mise_max(solde):
             continue
         card = a.get("card") or {}
         titre = card.get("wikipedia_title") or card.get("title") or "?"
@@ -136,10 +149,6 @@ def tick(db, session):
         return
     ops.sort(key=lambda t: t[0], reverse=True)
     _, aid, cid, titre, est, courant, mise, solde = ops[0]
-    db.execute("""INSERT OR REPLACE INTO sniper_seen(auction_id, card_id, titre,
-        est, courant, mise, solde, ts) VALUES(?,?,?,?,?,?,?,?)""",
-               (aid, cid, titre, est["estimate"], courant, mise, solde, now_iso()))
-    db.commit()
     if not BID_OK:
         log("would_bid", auction=aid[:8], card=cid[:8], titre=titre[:30],
             est=est["estimate"], courant=courant, mise=mise, solde=solde,
@@ -148,6 +157,9 @@ def tick(db, session):
     if not ALLOW_WRITES:
         log("dry_run_blocked", auction=aid[:8],
             note="WIKI_DRY_RUN=0 + WIKI_ALLOW_WRITES=1 requis pour miser")
+        return
+    if check_stop():
+        log("stopped", note="stop.txt : aucune mise")
         return
     verif = api_get(session, "/api/marketplace/" + aid)
     if isinstance(verif, dict) and "shape" not in _VUS:
@@ -161,6 +173,12 @@ def tick(db, session):
         return
     res = api_post(session, "/api/marketplace/" + aid + "/bid", {"amount": mise})
     ok = isinstance(res, dict) and not res.get("__error__") and not res.get("error")
+    # La cible n'est marquee 'vue' qu'APRES le resultat : une mise bloquee
+    # (dry-run, stop, enchere stale) ne consomme pas la cible pour toujours.
+    db.execute("""INSERT OR REPLACE INTO sniper_seen(auction_id, card_id, titre,
+        est, courant, mise, solde, ts) VALUES(?,?,?,?,?,?,?,?)""",
+               (aid, cid, titre, est["estimate"], courant, mise, solde, now_iso()))
+    db.commit()
     log("bid" if ok else "bid_reject", auction=aid[:8], card=cid[:8], mise=mise,
         solde=solde, detail=str(res)[:120])
 
@@ -181,13 +199,18 @@ def main():
         print("sniper deja en marche : cette instance s arrete")
         return
     session = make_session()
-    mode = "ACTIF (format de mise confirme HAR)" if BID_OK else "log-only (SNIPER_BID_OK=0)"
-    print("=== Sniper V2 - " + mode + " - portillon " + str(SNIPER_SOLDE_MIN) + " wb ===")
+    mode = "ACTIF (mises reelles, SNIPER_BID_OK=1)" if BID_OK \
+        else "VEILLE log-only (SNIPER_BID_OK=0 : opt-in requis dans .env)"
+    print("=== Sniper V2 - " + mode + " - portillon " + str(SNIPER_SOLDE_MIN)
+          + " wb - mise max " + str(mise_max(SNIPER_SOLDE_MIN * 2)) + " wb ===")
     log("start", mode=mode, seuil=SNIPER_SOLDE_MIN, max_bid=SNIPER_MAX_BID, marge=SNIPER_MARGE)
     try:
         while True:
             try:
-                tick(db, session)
+                if check_stop():
+                    log("stopped", note="stop.txt : robot en pause")
+                else:
+                    tick(db, session)
             except Exception as e:
                 log("erreur", detail=str(e)[:140])
             time.sleep(LOOP_EVERY + random.uniform(-LOOP_JITTER, LOOP_JITTER))

@@ -12,9 +12,10 @@ from wiki_api import connect_db, estimate_card
 
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 os.chdir(DOSSIER)
-ROBOTS = ("analyse_marche.py", "packs_auto.py", "ventes_auto.py")
+ROBOTS = ("analyse_marche.py", "packs_auto.py", "ventes_auto.py", "sniper.py", "tresorie.py")
 NOMS = {"analyse_marche.py": "Analyse marche", "packs_auto.py": "Packs",
-        "ventes_auto.py": "Ventes"}
+        "ventes_auto.py": "Ventes", "sniper.py": "Sniper (veille par défaut)",
+        "tresorie.py": "Trésorerie (observation par défaut)"}
 MAX_VIE = 12 * 3600
 
 CSS = """
@@ -68,7 +69,7 @@ function e(t){return String(t === null || t === undefined ? '' : t)
 function badge(r){return '<span class="badge ' + (RAR[r] || 'r-C') + '">' + e(r) + '</span>';}
 function maj(d){
   document.getElementById('gen').textContent =
-    'Généré le ' + d.gen + ' · rafraîchi toutes les 5 s · 100% local · heures des robots en UTC (+1 h France)';
+    'Généré le ' + d.gen + ' · rafraîchi toutes les 5 s · 100% local · heures des robots en UTC';
   var p = document.getElementById('pill');
   p.className = 'pill ' + (d.ok ? 'ok' : 'bad');
   p.innerHTML = '<b></b> ' + (d.ok ? 'Lanceur EN MARCHE' : 'Lanceur ARRÊTÉ');
@@ -100,7 +101,7 @@ function maj(d){
       (d.histst ? '<div class="sub" style="margin-top:6px">Historique : ' + e(d.histst) + '</div>' : '');
   } else {
     pr.innerHTML = '<div class="card sub">Aucune proposition en attente — la file se remplit seule ' +
-      'quand une carte dépasse le seuil (est ≥ 100, conf ≥ 0.4).' +
+      'quand une carte atteint assez de confiance (conf ≥ 0.4).' +
       (d.histst ? ' Historique : ' + e(d.histst) : '') + '</div>';
   }
   document.getElementById('notifs').innerHTML = d.notifs.length
@@ -279,18 +280,18 @@ cibles du futur auto-bid V2 — le robot n'achète rien, c'est une veille. Vide 
 <div id="snipes"></div>
 <h2>📋 Propositions de vente</h2>
 <div class="exp">Le robot calcule prix de départ (min(estimation, meilleure offre du marché × 0.95))
-et durée (selon la saturation du marché) pour chaque carte au-dessus du seuil (est ≥ 100, conf ≥ 0.4).
+et durée (selon la saturation du marché) pour chaque carte dont l'estimation est assez sûre (conf ≥ 0.4).
 Pour lister une vente : copie le préfixe puis <code>python ventes_auto.py ok PRÉFIXE</code>.
 Refuser : <code>non PRÉFIXE</code>. Rien ne part sans toi.</div>
 <div id="props"></div>
-<h2>🔔 Notifications (temps réel)</h2>
+<h2>🔔 Notifications récentes</h2>
 <div class="exp">Événements du jeu : surenchères, ventes, etc. Détectées à chaque tick du robot ventes.</div>
 <div id="notifs"></div>
 <h2>💰 Portefeuille (7 derniers points)</h2>
 <div class="exp">Valeur totale estimée jour par jour — la pente te dit si ta collection monte.</div>
 <div id="chart"></div>
 <h2>👀 À surveiller</h2>
-<div class="exp">Cartes juste sous le seuil de vente (100 wb) — elles passeront le seuil si leurs ventes continuent.</div>
+<div class="exp">Cartes sans proposition pour l'instant (confiance insuffisante) — elles entreront en file si leurs ventes se confirment.</div>
 <div id="watch"></div>
 <h2>⭐ Top 5 valeur</h2>
 <div id="top"></div>

@@ -1,4 +1,8 @@
-"""Transfert price_history -> sales_cache (weekly only). Idempotent, permanent."""
+"""Transfert price_history -> sales_cache (weekly only). Idempotent, permanent.
+IMPORTANT : ces lignes sont des MOYENNES HEBDO (agregats), marquees
+source='price_history'. Elles ne sont jamais comptees comme des ventes
+individuelles : estimate_card, compute_market_state, modele_prix2 et
+entrainer_modele les excluent toutes (source distincte, confiance plafonnee)."""
 from wiki_api import connect_db, estimate_card
 
 db = connect_db()

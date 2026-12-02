@@ -66,8 +66,9 @@ def entrainer(db):
     """Priors sur TOUTES les ventes connues, fenetre = 30 derniers jours
     (usage production, hors backtest)."""
     from datetime import datetime, timezone
-    rows = db.execute("SELECT rarity, final_price, settled_at FROM sales_cache "
-                      "WHERE final_price IS NOT NULL AND final_price > 0").fetchall()
+    rows = db.execute("""SELECT rarity, final_price, settled_at FROM sales_cache
+                      WHERE final_price IS NOT NULL AND final_price > 0
+                      AND (source IS NULL OR source != 'price_history')""").fetchall()
     ventes = []
     for rarete, price, settled in rows:
         dt = parse_iso(settled or "")
@@ -130,12 +131,14 @@ def predict_db(model, db, card_id, rarete, t=None):
     from datetime import datetime, timezone
     if t is None:
         t = datetime.now(timezone.utc)
-        rows = db.execute("SELECT final_price, settled_at FROM sales_cache "
-                          "WHERE card_id=? AND final_price > 0 ORDER BY settled_at",
-                          (card_id,)).fetchall()
+        rows = db.execute("""SELECT final_price, settled_at FROM sales_cache
+                          WHERE card_id=? AND final_price > 0
+                          AND (source IS NULL OR source != 'price_history')
+                          ORDER BY settled_at""", (card_id,)).fetchall()
     else:
-        rows = db.execute("SELECT final_price, settled_at FROM sales_cache "
-                          "WHERE card_id=? AND final_price > 0 AND settled_at < ? "
-                          "ORDER BY settled_at", (card_id, t.isoformat())).fetchall()
+        rows = db.execute("""SELECT final_price, settled_at FROM sales_cache
+                          WHERE card_id=? AND final_price > 0 AND settled_at < ?
+                          AND (source IS NULL OR source != 'price_history')
+                          ORDER BY settled_at""", (card_id, t.isoformat())).fetchall()
     hist = [(parse_iso(s or ""), float(pp)) for pp, s in rows if parse_iso(s or "")]
     return predict(model, hist, rarete, t)

@@ -4,8 +4,9 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-from wiki_api import (api_get, compute_market_state, connect_db, estimate_card,
-                      instance_unique, log, make_session, now_iso, parse_iso)
+from wiki_api import (api_get, check_stop, compute_market_state, connect_db,
+                      estimate_card, instance_unique, log, make_session, now_iso,
+                      parse_iso)
 
 MIN_CONFIDENCE = 0.4
 SCAN_PAGES = 6
@@ -57,7 +58,6 @@ def upsert_auction(db, a):
          now_iso(), now_iso(), a.get("end_at"), a.get("status"),
          a.get("final_price"), a.get("settled_at"),
          card.get("pageviews"), card.get("q_score")))
-    db.commit()
 
 
 
@@ -85,6 +85,7 @@ def market_scan(db, session):
         if not res.get("hasMore"):
             break
         time.sleep(random.uniform(1.0, 2.0))
+    db.commit()
     log("market_scan", listings=seen)
 
 
@@ -103,6 +104,7 @@ def ending_scan(db, session):
         if not res.get("hasMore"):
             break
         time.sleep(random.uniform(1.0, 2.0))
+    db.commit()
     log("ending_scan", listings=pages)
 
 
@@ -127,11 +129,16 @@ def get_balance(session):
 
 
 def fetch_collection(session):
+    """Retourne {"cards": [...], "complete": bool, "pages": int, "error": str|None}.
+    'complete' = preuve de fin de pagination (page incomplete OU hasMore=False).
+    Une erreur reseau en milieu de pagination rend le resultat INCOMPLET :
+    l'appelant ne doit pas le traiter comme un inventaire valide."""
     cards, page = [], 0
     while True:
         res = api_get(session, "/api/my-collection", {"sort": "rarity", "page": page, "stats": 0})
         if not res:
-            break
+            log("collection_incomplete", page=page, note="erreur reseau : import non termine")
+            return {"cards": cards, "complete": False, "pages": page, "error": "network"}
         items = res if isinstance(res, list) else None
         if items is None:
             for key in ("cards", "items", "results", "collection", "data"):
@@ -141,13 +148,15 @@ def fetch_collection(session):
         if not items:
             keys = ",".join(sorted(res.keys())) if isinstance(res, dict) else type(res).__name__
             log("collection_shape_unexpected", keys=keys)
-            break
+            return {"cards": cards, "complete": False, "pages": page,
+                    "error": "shape_unexpected"}
         cards.extend(items)
         page += 1
         if len(items) < COLLECTION_LIMIT:
-            break
+            return {"cards": cards, "complete": True, "pages": page, "error": None}
+        if isinstance(res, dict) and res.get("hasMore") is False:
+            return {"cards": cards, "complete": True, "pages": page, "error": None}
         time.sleep(random.uniform(1.0, 2.0))
-    return cards
 
 
 def rarity_liquidity(db, rarity, shiny):
@@ -203,7 +212,14 @@ def _flat_card(e):
 
 
 def refresh_collection(db, session):
-    cards = fetch_collection(session)
+    res = fetch_collection(session)
+    if not res["complete"]:
+        # import partiel : on garde le dernier etat valide, aucun snapshot,
+        # aucune reecriture de collection_analytics (AUD-08).
+        log("collection_import_incomplet", pages=res["pages"], erreur=res["error"],
+            note="dernier etat conserve, aucun snapshot ecrit")
+        return
+    cards = res["cards"]
     if not cards:
         return
     by_id = {}
@@ -313,16 +329,19 @@ def main():
     session = make_session()
     print("=== Analyse collection + marche (lecture seule) ===")
     while True:
-        balance = get_balance(session)
-        if balance is None:
-            log("session_expired")
-            break
-        log("session_ok", balance=balance)
-        market_scan(db, session)
-        ending_scan(db, session)
-        compute_market_state(db)
-        snapshot_market_state(db)
-        refresh_collection(db, session)
+        if check_stop():
+            log("stopped", note="stop.txt : robot en pause")
+        else:
+            balance = get_balance(session)
+            if balance is None:
+                log("session_expired")
+                break
+            log("session_ok", balance=balance)
+            market_scan(db, session)
+            ending_scan(db, session)
+            compute_market_state(db)
+            snapshot_market_state(db)
+            refresh_collection(db, session)
         time.sleep(random.uniform(LOOP_MIN, LOOP_MAX))
 
 

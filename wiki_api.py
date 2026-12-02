@@ -1,6 +1,8 @@
 import json
 import base64
+import os
 import random
+import re
 import sqlite3
 import statistics
 import time
@@ -100,6 +102,15 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
+STOP_FILE = "stop.txt"
+
+
+def check_stop():
+    """Vrai si stop.txt existe (demande d'arret global depuis le panneau).
+    Chaque boucle principale de robot l'interroge a chaque cycle."""
+    return os.path.exists(STOP_FILE)
+
+
 def instance_unique(nom):
     """Verrou mono-instance au niveau OS (un seul exemplaire du robot par script).
     Retourne le handle a garder ouvert, ou None si une instance tourne deja."""
@@ -159,6 +170,10 @@ def connect_db():
         card_id TEXT, listed_at TEXT, base_price REAL, est_price REAL,
         duration_min REAL, strategy TEXT, status TEXT,
         final_price REAL, repriced INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS price_history(
+        card_id TEXT, rarity TEXT, bucket TEXT, start TEXT,
+        avg REAL, min REAL, max REAL, count INTEGER, computed_at TEXT,
+        PRIMARY KEY(card_id, rarity, bucket, start));
     """)
     _cols = {r[1] for r in db.execute("PRAGMA table_info(sales_cache)")}
     db.commit()
@@ -199,18 +214,41 @@ def human_sleep(a=1.5, b=4.0):
     time.sleep(random.uniform(a, b))
 
 
-def api_get(session, path, params=None):
-    human_sleep()
+MAX_429_RETRIES = 3
+MAX_429_WAIT_S = 900
+
+
+def _retry_after(r):
+    """Secondes d'attente du header Retry-After, borne [0, MAX_429_WAIT_S].
+    Valeur absente/non numerique -> 60."""
+    raw = r.headers.get("Retry-After", "")
     try:
-        r = session.get(BASE_URL + path, params=params, timeout=20)
-    except requests.RequestException as e:
-        log("http_error", path=path, error=str(e)[:120])
-        return None
-    if r.status_code == 429:
-        wait = int(r.headers.get("Retry-After", "60"))
-        log("rate_limited", path=path, wait=wait)
-        time.sleep(wait)
-        return api_get(session, path, params)
+        wait = int(float(raw))
+    except (TypeError, ValueError):
+        wait = 60
+    return max(0, min(wait, MAX_429_WAIT_S))
+
+
+def api_get(session, path, params=None):
+    tentatives = 0
+    while True:
+        human_sleep()
+        try:
+            r = session.get(BASE_URL + path, params=params, timeout=20)
+        except requests.RequestException as e:
+            log("http_error", path=path, error=str(e)[:120])
+            return None
+        if r.status_code == 429:
+            tentatives += 1
+            if tentatives > MAX_429_RETRIES:
+                log("rate_limited_abandon", path=path, tentatives=tentatives - 1,
+                    note="429 persistant : abandon de cette requete (borne atteinte)")
+                return None
+            wait = _retry_after(r)
+            log("rate_limited", path=path, wait=wait, tentative=tentatives)
+            time.sleep(wait)
+            continue
+        break
     if r.status_code == 401:
         log("session_failed", status=401)
         return None
@@ -242,12 +280,25 @@ def _session_pour_post(session):
     return s
 
 
-def api_post(session, path, payload=None, use_bypass=False):
-    """Ecriture. Bloquee sauf si WIKI_DRY_RUN=0 ET WIKI_ALLOW_WRITES=1.
-    Un POST dont le resultat est incertain n'est JAMAIS rejoue."""
+def _write_guard(method, path):
+    """Verrou central de TOUTE ecriture distante (POST/DELETE/PUT/PATCH).
+    Retourne None si autorisee, sinon une reponse de blocage."""
     if not ALLOW_WRITES:
-        log("dry_run_blocked_write", path=path)
-        return None
+        log("dry_run_blocked_write", method=method, path=path)
+        return {"__error__": "writes_disabled", "__sent__": False, "__blocked__": True}
+    return None
+
+
+def api_post(session, path, payload=None, use_bypass=False):
+    """Ecriture POST. Bloquee sauf si WIKI_DRY_RUN=0 ET WIKI_ALLOW_WRITES=1.
+    Contrat de retour :
+      - dict json en cas de succes 2xx ;
+      - {"__error__": ..., "__sent__": True}  : requete partie, resultat INCONNU -> jamais rejoue ;
+      - {"__error__": ..., "__sent__": False} : rien n'a ete envoye (verrou, 429, 401) -> rejouable.
+    Toute ecriture doit passer par ici (ou api_delete) : jamais de session.post/delete direct."""
+    blocked = _write_guard("POST", path)
+    if blocked:
+        return blocked
     human_sleep(2.0, 6.0)
     try:
         r = _session_pour_post(session).post(BASE_URL + path, json=payload, timeout=20)
@@ -256,11 +307,48 @@ def api_post(session, path, payload=None, use_bypass=False):
         return {"__error__": str(e)[:120], "__sent__": True}  # envoye mais resultat inconnu
     if r.status_code == 401:
         log("session_failed", status=401)
-        return None
+        return {"__error__": "session_expired", "__sent__": False}
     if r.status_code == 429:
-        time.sleep(int(r.headers.get("Retry-After", "60")))
+        time.sleep(_retry_after(r))
         return {"__error__": "rate_limited", "__sent__": False}
+    if r.status_code >= 400:
+        log("post_rejected", path=path, status=r.status_code, body=str(r.text)[:120])
+        return {"__error__": "http_" + str(r.status_code), "__sent__": True,
+                "__rejected__": True, "status": r.status_code}
     log("post_done", path=path, status=r.status_code)
+    try:
+        return r.json()
+    except Exception:
+        return {}
+
+
+def api_delete(session, path, ident=None):
+    """Ecriture DELETE, meme verrou central que api_post. ident (optionnel) est
+    valide comme identifiant technique avant de construire le chemin."""
+    blocked = _write_guard("DELETE", path)
+    if blocked:
+        return blocked
+    if ident is not None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", str(ident)):
+            log("delete_rejected_id", ident=str(ident)[:40])
+            return {"__error__": "invalid_id", "__sent__": False}
+        path = path.rstrip("/") + "/" + str(ident)
+    try:
+        r = _session_pour_post(session).delete(BASE_URL + path, timeout=20)
+    except requests.RequestException as e:
+        log("delete_error", path=path, error=str(e)[:120])
+        return {"__error__": str(e)[:120], "__sent__": True}
+    if r.status_code == 401:
+        log("session_failed", status=401)
+        return {"__error__": "session_expired", "__sent__": False}
+    if r.status_code == 429:
+        time.sleep(_retry_after(r))
+        return {"__error__": "rate_limited", "__sent__": False}
+    if r.status_code >= 400:
+        log("delete_rejected", path=path, status=r.status_code)
+        return {"__error__": "http_" + str(r.status_code), "__sent__": True,
+                "__rejected__": True, "status": r.status_code}
+    log("delete_done", path=path, status=r.status_code)
     try:
         return r.json()
     except Exception:
@@ -302,22 +390,30 @@ def confidence_score(n: int, last_sale_age_days) -> float:
 
 
 def _hedonic_estimate(db, card_id, rarity):
-    """Estimation par modele hedonique entraine (hedonic_model). None si inutilisable."""
+    """Estimation par modele hedonique entraine (hedonic_model). None si inutilisable.
+    Toute erreur (table absente avant le premier entrainement, donnees incompletes)
+    revient a None : la cascade continue sur le plancher, jamais d'exception."""
     import json
     import math
-    row = db.execute("SELECT value FROM hedonic_model WHERE key='model'").fetchone()
-    if not row:
+    try:
+        row = db.execute("SELECT value FROM hedonic_model WHERE key='model'").fetchone()
+        if not row:
+            return None
+        m = json.loads(row[0])
+    except Exception:
         return None
-    m = json.loads(row[0])
     if m.get("n", 0) < 25 or m.get("r2", 0) < 0.2:
         return None
-    feats = db.execute(
-        "SELECT pageviews, q_score FROM collection_analytics WHERE card_id=?",
-        (card_id,)).fetchone()
-    if not feats:
+    try:
         feats = db.execute(
-            "SELECT pageviews, q_score FROM auctions_seen WHERE card_id=? AND pageviews IS NOT NULL",
+            "SELECT pageviews, q_score FROM collection_analytics WHERE card_id=?",
             (card_id,)).fetchone()
+        if not feats:
+            feats = db.execute(
+                "SELECT pageviews, q_score FROM auctions_seen WHERE card_id=? AND pageviews IS NOT NULL",
+                (card_id,)).fetchone()
+    except Exception:
+        return None
     if not feats or not feats[0] and not feats[1]:
         return None
     x = [1.0] + [1.0 if rarity == r else 0.0 for r in ("C", "PC", "R", "SR")]         + [math.log1p(max(0, feats[0] or 0)), (feats[1] or 0) / 10.0]
@@ -362,8 +458,13 @@ def _pooling_estimate(db, card_id, rarity):
 
 
 def estimate_card(db, card_id: str, rarity: str, is_shiny: bool = False) -> dict:
-    """Cascade : pooling (gated) -> ventes recentes de la carte -> etat du marche -> plancher."""
+    """Cascade : pooling (gated) -> ventes reelles de la carte -> agregats
+    hebdo (price_history) -> etat du marche -> plancher.
+    Les ventes reelles (source != 'price_history') et les agregats hebdomadaires
+    (moyennes par semaine) ne sont JAMAIS melangees : les agregats sont une
+    source distincte, a confiance plafonnee."""
     now = datetime.now(timezone.utc)
+    ventes_reelles = "(source IS NULL OR source != 'price_history')"
 
     # Niveau 1 bis (P4) : pooling P3, gated. Il ne conduit que s'il a assez de
     # ventes propres et fraiches ; sinon la cascade historique continue.
@@ -371,14 +472,16 @@ def estimate_card(db, card_id: str, rarity: str, is_shiny: bool = False) -> dict
     if p:
         return p
 
-    # Niveau 1 : ventes de CETTE carte (base locale, alimentee par analyse_marche)
+    # Niveau 1 : ventes REELLES de CETTE carte (base locale, alimentee par analyse_marche)
     rows = db.execute(
-        "SELECT final_price, settled_at FROM sales_cache WHERE card_id=? ORDER BY settled_at DESC",
-        (card_id,)).fetchall()
+        "SELECT final_price, settled_at FROM sales_cache WHERE card_id=? "
+        "AND is_shiny=? AND " + ventes_reelles
+        + " ORDER BY settled_at DESC", (card_id, int(bool(is_shiny)))).fetchall()
     if not rows and is_shiny:
-        # pas de donnee shiny : on retombe sur les ventes non shiny
+        # pas de donnee shiny : repli explicite sur les ventes non shiny
         rows = db.execute(
-            "SELECT final_price, settled_at FROM sales_cache WHERE card_id=?", (card_id,)).fetchall()
+            "SELECT final_price, settled_at FROM sales_cache WHERE card_id=? "
+            "AND is_shiny=0 AND " + ventes_reelles, (card_id,)).fetchall()
     if rows:
         pairs = []
         for price, settled in rows:
@@ -407,13 +510,29 @@ def estimate_card(db, card_id: str, rarity: str, is_shiny: bool = False) -> dict
         return {"estimate": round(med * trend, 1), "source": f"card_sales(n={len(pairs)}/{len(rows)})",
                 "confidence": confidence_score(len(rows), age_newest)}
 
-    # Niveau 2 : etat du marche par (rarete, shiny)
+    # Niveau 1.5 : agregats hebdomadaires (price_history) de cette carte.
+    # Moyennes de semaines entieres : source distincte, confiance plafonnee.
+    hist = db.execute(
+        "SELECT avg FROM price_history WHERE card_id=? AND bucket='weekly' "
+        "AND avg IS NOT NULL", (card_id,)).fetchall()
+    if hist and not is_shiny:
+        prix = sorted(a[0] for a in hist)
+        med_hist = prix[len(prix) // 2]
+        return {"estimate": round(med_hist, 1),
+                "source": f"history_weekly(n={len(prix)})",
+                "confidence": 0.3}
+
+    # Niveau 2 : etat du marche par (rarete, shiny). TTL : un etat trop vieux
+    # n'autorise plus une decision automatique (confiance ramenee sous tout seuil).
+    MARKET_TTL_DAYS = 14
     for shiny in (int(is_shiny), 0):
         row = db.execute(
             "SELECT median, n, updated_at FROM market_state WHERE rarity=? AND is_shiny=?",
             (rarity, shiny)).fetchone()
         if row and row[0]:
             age = (now - (parse_iso(row[2]) or now)).days
+            if age > MARKET_TTL_DAYS:
+                continue
             return {"estimate": round(row[0] * ASK_DISCOUNT, 1),
                     "source": f"market({rarity},shiny={shiny},n={row[1]})",
                     "confidence": round(min(row[1], CONF_N_MAX) / CONF_N_MAX * (0.5 if age > 7 else 1.0), 2)}
@@ -428,10 +547,14 @@ def estimate_card(db, card_id: str, rarity: str, is_shiny: bool = False) -> dict
 
 
 def compute_market_state(db):
-    """Agregue sales_cache par (rarete, shiny) sur les 30 derniers jours."""
+    """Agregue sales_cache par (rarete, shiny) sur les 30 derniers jours.
+    Seules les ventes REELLES comptent : les agregats hebdomadaires
+    (source='price_history') restent dans price_history et ne sont pas
+    recomptes ici comme des ventes individuelles."""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=FRESH_DAYS)).isoformat()
     rows = db.execute(
-        "SELECT rarity, is_shiny, final_price, settled_at FROM sales_cache WHERE settled_at>=?",
+        "SELECT rarity, is_shiny, final_price, settled_at FROM sales_cache "
+        "WHERE settled_at>=? AND (source IS NULL OR source != 'price_history')",
         (cutoff,)).fetchall()
     groups = {}
     for rarity, shiny, price, settled in rows:

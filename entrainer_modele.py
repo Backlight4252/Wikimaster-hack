@@ -42,7 +42,8 @@ rows = db.execute("""
     FROM sales_cache s
     LEFT JOIN collection_analytics c ON c.card_id = s.card_id
     LEFT JOIN auctions_seen a ON a.card_id = s.card_id AND a.pageviews IS NOT NULL
-    WHERE s.final_price > 0 AND COALESCE(c.pageviews, a.pageviews) IS NOT NULL
+    WHERE s.final_price > 0 AND (s.source IS NULL OR s.source != 'price_history')
+      AND COALESCE(c.pageviews, a.pageviews) IS NOT NULL
       AND COALESCE(c.q_score, a.q_score) IS NOT NULL
     GROUP BY s.card_id""").fetchall()
 print("cartes d'apprentissage :", len(rows))

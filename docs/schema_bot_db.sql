@@ -42,7 +42,8 @@ CREATE TABLE price_probe(
 CREATE TABLE proposals(
         id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT, title TEXT, rarity TEXT,
         est REAL, conf REAL, base_price REAL, duration_min INTEGER, score REAL,
-        proposed_at TEXT, status TEXT);
+        proposed_at TEXT, status TEXT,
+        final_price REAL, sold_at TEXT, is_shiny INTEGER DEFAULT 0, prio INTEGER DEFAULT 0);
 CREATE TABLE sales_cache(
     sale_id TEXT PRIMARY KEY,
     card_id TEXT, final_price REAL, settled_at TEXT, rarity TEXT,

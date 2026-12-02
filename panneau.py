@@ -13,7 +13,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from wiki_api import ALLOW_WRITES, BASE_URL, ENV, USER_ID, api_get, api_post, connect_db, log, make_session, now_iso
+from wiki_api import (ALLOW_WRITES, BASE_URL, ENV, USER_ID, api_delete, api_get,
+                      api_post, connect_db, log, make_session, now_iso)
 from ventes_auto import list_card
 
 PORT = 8765
@@ -21,14 +22,19 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 STOP_FILE = os.path.join(BASE, "stop.txt")
 VU_FILE = os.path.join(BASE, ".panneau_vu.json")
 
-_tokens = set()
+_tokens = {}                # token -> heure d'emission (sessions expirees apres 12 h)
+TOKEN_TTL_S = 12 * 3600
+_login_fails = [0, 0.0]     # [echecs consecutifs, heure du blocage]
+LOGIN_MAX_FAILS = 5
+LOGIN_LOCKOUT_S = 30
 _balance = {"t": 0.0, "val": None}
 _cards_cache = {"t": 0.0, "d": {}}
 _mine_cache = {"t": 0.0, "ids": None}
 
-ROBOTS_CONTINU = ("analyse_marche", "packs_auto", "ventes_auto")
+ROBOTS_CONTINU = ("analyse_marche", "packs_auto", "ventes_auto", "sniper", "tresorie")
 ROBOTS_CHAINE = ("refresh_cookie", "historique_prix", "sales_from_history",
-                 "entrainer_modele", "flip_scan")
+                 "entrainer_modele", "flip_scan", "analyse_horaire")
+ROBOTS_AUTORISES = set(ROBOTS_CONTINU) | set(ROBOTS_CHAINE) | {"lanceur", "panneau"}
 CHAINE_HEURES = 6
 MIN_VENTES_14J = 3
 
@@ -42,6 +48,12 @@ TRAD = {
     "http_unexpected": "Réponse inattendue du site (statut anormal) — rien de grave si isolé.",
     "post_done": "Écriture envoyée au site avec succès (mise en vente, transfert, paquet…).",
     "dry_run_blocked_write": "Écriture bloquée : mode lecture (double verrou WIKI_DRY_RUN/WIKI_ALLOW_WRITES).",
+    "post_rejected": "Le site a REFUSÉ une écriture (statut 4xx/5xx) — action non rejouée automatiquement.",
+    "delete_done": "Annulation d'enchère acceptée par le site.",
+    "delete_rejected": "Annulation d'enchère refusée par le site (statut anormal).",
+    "delete_error": "Erreur réseau pendant une annulation — résultat incertain, vérifie l'enchère sur le site.",
+    "rate_limited_abandon": "Limitation du site (429) persistante — la requête a été abandonnée (borne de tentatives).",
+    "drain_stopped_uncertain": "Résultat d'ouverture de paquet INCERTAIN — aucun nouveau POST, vérifie le compte sur le site.",
     "proposal_queued": "Nouvelle carte proposée à la vente — elle attend ta validation dans « À valider ».",
     "manual_listing": "Mise en vente déclenchée (validation manuelle ou express).",
     "listing_rejected": "Le site a REFUSÉ une mise en vente — regarde le détail (carte non possédée, limite serveur…).",
@@ -266,6 +278,8 @@ def _ensure(db):
         db.execute("ALTER TABLE proposals ADD COLUMN sold_at TEXT")
     if "prio" not in cols:
         db.execute("ALTER TABLE proposals ADD COLUMN prio INTEGER DEFAULT 0")
+    if "is_shiny" not in cols:
+        db.execute("ALTER TABLE proposals ADD COLUMN is_shiny INTEGER DEFAULT 0")
     db.commit()
 
 
@@ -408,7 +422,7 @@ def compute_state():
         time.sleep(0.5)
         if _STATE["data"] is not None:
             return _STATE["data"]
-    return {"auth": True, "balance": None}
+    return {"auth": True, "balance": None, "generated_at": None}
 
 
 def _build_state():
@@ -458,6 +472,8 @@ def _build_state():
                                key=lambda t: (t[3] or 0), reverse=True)[:5]
     st["pending"] = db.execute("""SELECT id, card_id, title, rarity, est, conf, base_price, duration_min,
         score, proposed_at FROM proposals WHERE status='pending' ORDER BY score DESC LIMIT 60""").fetchall()
+    st["shiny_ids"] = {r[0] for r in db.execute(
+        "SELECT id FROM proposals WHERE is_shiny=1 AND status IN ('pending','accepted')").fetchall()}
     st["accepted"] = db.execute("""SELECT id, card_id, title, rarity, est, conf, base_price, duration_min,
         proposed_at, COALESCE(prio,0), score FROM proposals WHERE status='accepted'
         ORDER BY COALESCE(prio,0) DESC, (COALESCE(est,0)-base_price) DESC LIMIT 60""").fetchall()
@@ -557,6 +573,7 @@ def _build_state():
         st["imgs"] = {cid: m.get("img") for cid, m in _cards_cache["d"].items() if m.get("img")}
     except Exception:
         st["imgs"] = {}
+    st["generated_at"] = now_iso()
     return st
 
 
@@ -610,7 +627,9 @@ def do_validate(q):
         log("panneau_action", action="refus", card=card_id[:8], title=title)
         return {"ok": "refusee + blacklistee"}
     if mode == "express":
-        res = list_card(make_session(), db, card_id, price, 10)
+        srow = db.execute("SELECT is_shiny FROM proposals WHERE id=?", (pid,)).fetchone()
+        shiny = bool(srow and srow[0])
+        res = list_card(make_session(), db, card_id, price, 10, shiny)
         ok = bool(res and not res.get("__error__"))
         db.execute("UPDATE proposals SET status=? WHERE id=?",
                    ("listed" if ok else "error", pid))
@@ -681,13 +700,18 @@ def do_action(q):
         return {"ok": "paquet ouvert : " + str(len(cards)) + " cartes",
                 "cartes": [str((c.get("card", c) or {}).get("wikipedia_title", "?")) for c in cards]}
     if typ == "annuler" and q.get("id"):
-        s = make_session()
-        try:
-            r = s.delete(BASE_URL + "/api/marketplace/" + q["id"], timeout=20)
-            log("panneau_action", action="annuler", id=q["id"][:8], status=r.status_code)
-            return {"ok": "annulee" if r.status_code == 200 else "refus (" + str(r.status_code) + ")"}
-        except Exception as e:
-            return {"err": str(e)[:100]}
+        aid = str(q["id"]).strip()
+        res = api_delete(make_session(), "/api/marketplace/", ident=aid)
+        if isinstance(res, dict) and res.get("__blocked__"):
+            return {"err": "ecritures desactivees (verrou central WIKI_DRY_RUN/WIKI_ALLOW_WRITES)"}
+        if isinstance(res, dict) and res.get("__error__") == "invalid_id":
+            return {"err": "identifiant d'enchere invalide"}
+        if isinstance(res, dict) and res.get("__error__"):
+            if res.get("__sent__"):
+                return {"err": "annulation au resultat incertain - verifie l'enchere sur le site avant de retenter"}
+            return {"err": "annulation non envoyee (" + str(res.get("__error__")) + ")"}
+        log("panneau_action", action="annuler", id=aid[:8], res=str(res)[:80])
+        return {"ok": "annulee"}
     if typ == "captcha_ok":
         with open(os.path.join(BASE, "captcha_resolu.flag"), "w", encoding="utf-8") as f:
             f.write(now_iso() + "\n")
@@ -710,7 +734,9 @@ def do_action(q):
 
 
 def _pid_de(nom):
-    """PIDs des processus python(w) qui executent <nom>.py (ou _chaine)."""
+    """PIDs des processus python(w) qui executent <nom>.py (ou _chaine).
+    nom provient TOUJOURS de la liste blanche ROBOTS_AUTORISES (validee par
+    l'appelant) : aucune entree externe n'entre dans la commande PowerShell."""
     try:
         out = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
@@ -723,6 +749,8 @@ def _pid_de(nom):
 
 
 def action_robot(nom, typ):
+    if nom not in ROBOTS_AUTORISES:
+        return {"err": "robot non autorise : " + str(nom)[:40]}
     script = nom + ".py"
     if not os.path.exists(os.path.join(BASE, script)):
         return {"err": "script inconnu : " + script}
@@ -741,6 +769,8 @@ def action_robot(nom, typ):
 
 
 def log_robot(nom):
+    if nom not in ROBOTS_AUTORISES:
+        return {"err": "robot non autorise"}
     if nom in ROBOTS_CHAINE:
         f = os.path.join(BASE, nom + "_chaine.log")
     elif nom == "lanceur":
@@ -765,7 +795,14 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def _auth(self):
-        return self.headers.get("X-Auth", "") in _tokens
+        tok = self.headers.get("X-Auth", "")
+        emis = _tokens.get(tok)
+        if emis is None:
+            return False
+        if time.time() - emis > TOKEN_TTL_S:
+            _tokens.pop(tok, None)
+            return False
+        return True
 
     def _body(self):
         n = int(self.headers.get("Content-Length", 0) or 0)
@@ -786,7 +823,12 @@ class H(BaseHTTPRequestHandler):
             return
         if self.path == "/api/state" and self._auth():
             try:
-                self._json(compute_state())
+                snap = compute_state()
+                if isinstance(snap, dict):
+                    snap = dict(snap)
+                    snap["state_age_seconds"] = (round(time.time() - _STATE["t"], 1)
+                                                 if _STATE["t"] else None)
+                self._json(snap)
             except Exception:
                 import traceback
                 log("state_erreur", err=traceback.format_exc()[-500:])
@@ -800,11 +842,19 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         q = self._body()
         if self.path == "/api/login":
+            now = time.time()
+            if _login_fails[0] >= LOGIN_MAX_FAILS and now - _login_fails[1] < LOGIN_LOCKOUT_S:
+                self._json({"err": "trop d'essais, reessaie dans 30 s"}, 429)
+                return
             if str(q.get("pin")) == str(ENV.get("PANEL_PIN", "1234")):
+                _login_fails[0] = 0
                 tok = os.urandom(16).hex()
-                _tokens.add(tok)
-                self._json({"ok": True, "tok": tok})
+                _tokens[tok] = now
+                self._json({"ok": True, "tok": tok,
+                            "pin_defaut": ENV.get("PANEL_PIN", "1234") == "1234"})
             else:
+                _login_fails[0] += 1
+                _login_fails[1] = now
                 self._json({"err": "mauvais PIN"}, 401)
             return
         if not self._auth():
@@ -1018,8 +1068,9 @@ const SEV={sale_settled:"g",post_done:"g",pack_opened:"g",proposal_queued:"o",re
 listing_rejected:"r",human_verification_required:"r",drain_stopped_human_check:"r",session_failed:"r",session_expired:"r",
 http_error:"r",post_error:"r",pack_open_uncertain:"r",pack_open_bad_response:"r",dry_run_blocked_write:"o"};
 async function login(){let r=await fetch('/api/login',{method:'POST',body:JSON.stringify({pin:$('#pin').value})});
-let j=await r.json();if(j.ok){tok=j.tok;sessionStorage.tok=tok;boot()}else{$('#lerr').textContent='Mauvais PIN';$('#pin').value='';$('#pin').focus()}}
-function h(t){return String(t??'').replace(/[<>&]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]))}
+let j=await r.json();if(j.ok){tok=j.tok;sessionStorage.tok=tok;if(j.pin_defaut){$('#lerr').textContent='PIN par d\u00e9faut : mets PANEL_PIN dans .env';setTimeout(boot,1800)}else boot()}else{$('#lerr').textContent='Mauvais PIN';$('#pin').value='';$('#pin').focus()}}
+function h(t){return String(t??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
+function safeUrl(u){u=String(u??'');return u.startsWith('https://')?u:''}
 function n(x){return(x==null)?'—':Number(x).toLocaleString('fr-FR')}
 function rt(r){return '<span class="rt r-'+h(RCOL[r]||'C')+'">'+h(r||'?')+'</span>'}
 function ecart(){if(!S||!S.vu_at)return null;let ms=Date.now()-new Date(S.vu_at),m=Math.floor(ms/6e4);
@@ -1070,9 +1121,13 @@ function spark(){drawSpark(null);let c=document.getElementById('spark');if(!c)re
 c.onmousemove=e=>{if(!SPK)return;let r=c.getBoundingClientRect(),mx=e.clientX-r.left,best=0,bd=1e9;
 SPK.pts.forEach((p,i)=>{let d=Math.abs(SPK.px(i)-mx);if(d<bd){bd=d;best=i}});drawSpark(best)};
 c.onmouseleave=()=>drawSpark(null)}
-function timg(cid){let u=(S.imgs||{})[cid];return u?'<img class="timg" src="'+h(u)+'" loading="lazy">':''}
+function timg(cid){let u=safeUrl((S.imgs||{})[cid]);return u?'<img class="timg" src="'+h(u)+'" loading="lazy">':''}
+function fraicheur(){if(!S)return '';let age=S.state_age_seconds;
+if(age==null)return '';let lbl=age<5?'a l instant':(age<90?'il y a '+Math.round(age)+' s':'il y a '+Math.round(age/60)+' min');
+let cls=age>120?'color:#ff9d9d':'color:var(--mut)';
+return '<span class="note" style="'+cls+'">donn\u00e9es du '+h((S.generated_at||'').slice(11,19))+' UTC \u00b7 '+lbl+(age>120?' \u00b7 p\u00e9rim\u00e9es':'')+'</span>'}
 function topTable(rows,avecV){return '<table><tr><th>Carte</th><th>Rareté</th><th>Est.</th><th>Copies</th>'+(avecV?'<th title="Nombre de ventes réelles de cette carte sur les 14 derniers jours (source de confiance du prix)">Ventes 14 j</th>':'<th title="Potentiel /100 : 30% popularité Wikipédia + 20% qualité + 20% rareté + 20% liquidité + 10% tendance marché">Potentiel /100</th>')+'</tr>'+
-rows.map(t=>'<tr><td>'+timg(t[7])+'<b class="tclick" data-fiche="'+h(t[7])+'">'+h(t[0])+'</b>'+(t[2]?' <span class="shiny">✦</span>':'')+'</td><td>'+rt(t[1])+'</td><td style="color:var(--or)">'+n(t[3])+'</td><td>'+n(t[4])+'</td><td>'+'<td>'+(avecV?'<span class="chip" style="'+(((S.liq14||{})[t[7]]||0)<3?'color:#ffb36b':'color:var(--acc2)')+'" title="ventes r\u00e9elles en 14 jours : moins de 3 = estimation peu fiable">'+n((S.liq14||{})[t[7]]||0)+(((S.liq14||{})[t[7]]||0)<3?'\u26a0':'')+'</span>':n(t[5]))+'</td></tr>').join('')+'</table>'}
+rows.map(t=>'<tr><td>'+timg(t[7])+'<b class="tclick" data-fiche="'+h(t[7])+'">'+h(t[0])+'</b>'+(t[2]?' <span class="shiny">✦</span>':'')+'</td><td>'+rt(t[1])+'</td><td style="color:var(--or)">'+n(t[3])+'</td><td>'+n(t[4])+'</td><td>'+(avecV?'<span class="chip" style="'+(((S.liq14||{})[t[7]]||0)<3?'color:#ffb36b':'color:var(--acc2)')+'" title="ventes r\u00e9elles en 14 jours : moins de 3 = estimation peu fiable">'+n((S.liq14||{})[t[7]]||0)+(((S.liq14||{})[t[7]]||0)<3?'\u26a0':'')+'</span>':n(t[5]))+'</td></tr>').join('')+'</table>'}
 function hero(){let d=deltaPort();
 return '<div class="hero glass"><div><div class="lab">Valeur estimée du portefeuille</div>'+
 '<div class="big">'+n(S.portfolio.total)+' wb</div>'+
@@ -1101,16 +1156,16 @@ m.innerHTML=top+human+hero()+
 else if(tab=='val'){
 m.innerHTML=top+human+'<div class="note" style="margin-bottom:14px">✓ <b>Accepter</b> = la carte rejoint la file, l’algo la listera au meilleur moment (aucun délai max) · ⚡ <b>Express</b> = mise en vente immédiate 10 min · ✗ <b>Non</b> = refus définitif (blacklist par ID)</div>'+
 (S.pending.length?'':'<div class="empty glass" style="margin-top:14px"><div class="sym">✓</div>Rien à valider pour le moment.<br>Les nouvelles propositions arrivent ici automatiquement.</div>')+
-S.pending.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+timg(p[1])+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
+S.pending.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+timg(p[1])+h(p[2])+((p[3]=='L'||(S.shiny_ids||{})[p[0]])?' <span class="shiny">✦</span>':'')+'</div>'+
 '<div class="det"><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">conf '+p[5]+'</span><span class="chip">départ '+n(p[6])+' wb</span><span class="chip">durée '+(p[7]??60)+' min</span><span class="chip" style="color:var(--acc2)">score '+p[8]+'</span></div></div>'+
 '<div class="pc-a"><button class="btn ok" data-val="'+p[0]+'" data-act="ok" data-mode="defaut">✓ Accepter</button>'+
 '<button class="btn gh" data-val="'+p[0]+'" data-act="ok" data-mode="express">⚡ Express</button>'+
 '<button class="btn dg" data-val="'+p[0]+'" data-act="non">✗ Non</button></div></div>').join('')}
 else if(tab=='acc'){
 let rend=p=>Math.round(((p[4]||0)-p[6])*10)/10;
-m.innerHTML=top+human+'<div class="note" style="margin-bottom:14px">Ordre de passage : <b>prio manuelle</b> (▲/▼) puis <b>gain pr\u00e9vu</b> (estimation \u2212 prix de d\u00e9part ; pour les cartes tir\u00e9es de paquets, c\u2019est la valeur cr\u00e9\u00e9e depuis l\u2019acquisition) − prix de départ). Drain : 3 cartes par tick (~6 min), max 5 enchères simultanées côté serveur.</div>'+
+m.innerHTML=top+human+fraicheur()+'<div class="note" style="margin-bottom:14px">Ordre de passage : <b>prio manuelle</b> (▲/▼) puis <b>gain pr\u00e9vu</b> (estimation \u2212 prix de d\u00e9part ; pour les cartes tir\u00e9es de paquets, c\u2019est la valeur cr\u00e9\u00e9e depuis l\u2019acquisition) − prix de départ). Drain : 3 cartes par tick (~6 min), max 5 enchères simultanées côté serveur.</div>'+
 '<div class="note" style="margin-bottom:10px"><span class="chip" style="color:var(--or)" id="nxt">prochaine mise en vente au prochain tick (~6 min)</span></div>'+(S.accepted.length?'':'<div class="empty glass"><div class="sym">⏳</div>File vide — accepte des cartes dans « À valider ».</div>')+
-S.accepted.map((p,i)=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+timg(p[1])+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
+S.accepted.map((p,i)=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+timg(p[1])+h(p[2])+((p[3]=='L'||(S.shiny_ids||{})[p[0]])?' <span class="shiny">✦</span>':'')+'</div>'+
 '<div class="det"><span class="chip" style="color:var(--acc2);font-weight:700">#'+(i+1)+'</span><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">départ '+n(p[6])+' wb</span><span class="chip" style="color:'+(rend(p)>=0?'var(--acc2)':'#ff9d9d')+'">gain pr\u00e9vu '+(rend(p)>=0?'+':'')+n(rend(p))+' wb</span><span class="chip">depuis '+(p[8]||'').slice(11,16)+'</span>'+(p[9]>0?'<span class="chip" style="color:var(--or)">prio manuelle</span>':'')+'</div></div>'+
 '<div class="pc-a"><button class="mini" data-ro="'+p[0]+'" data-dir="up" title="Passer en premier">▲</button><button class="mini" data-ro="'+p[0]+'" data-dir="down" title="Passer en dernier">▼</button></div></div>').join('')}
 else if(tab=='ventes'){
@@ -1164,7 +1219,7 @@ let m=c.meta||{};
 let sum='';
 try{if(m.wt){let wr=await fetch('https://fr.wikipedia.org/api/rest_v1/page/summary/'+encodeURIComponent(m.wt),{headers:{'Accept':'application/json'}});if(wr.ok){let wj=await wr.json();sum=wj.extract||''}}}catch(e){}
 let old=document.querySelector('.fiche');if(old)old.remove();
-let img=m.img?'<img class="fimg" src="'+h(m.img)+'">':'<div class="fimg ph">?</div>';
+m.img=safeUrl(m.img);m.wiki=safeUrl(m.wiki);let img=m.img?'<img class="fimg" src="'+h(m.img)+'">':'<div class="fimg ph">?</div>';
 function row(l,v){return v==null?'':'<div class="frow"><span>'+l+'</span><span>'+v+'</span></div>'}
 let det='';
 det+=row('Estimation actuelle',c.est==null?'':'<b style="color:var(--or)">'+n(c.est)+' wb</b>');
