@@ -367,18 +367,41 @@ def compute_state():
         pass
     st["vu_at"] = vu.get("closed_at")
     st["vu_total"] = vu.get("total")
-    st["human_check"] = ""
-    for e in parsed[:120]:
-        blob = (str(e.get("event", "")) + " " + str(e.get("msg", "")) + " "
-                + str(e.get("res", ""))).lower()
-        if "human" in blob or "captcha" in blob:
-            st["human_check"] = e.get("ts", "")[11:19]
-            break
+    st["human_check"] = _human_state(parsed)
+    st["captcha_url"] = ENV.get("CAPTCHA_URL", "https://www.wiki-masters.com/marketplace")
     try:
         st["imgs"] = {cid: m.get("img") for cid, m in _cards_cache["d"].items() if m.get("img")}
     except Exception:
         st["imgs"] = {}
     return st
+
+
+def _human_state(parsed):
+    """Heure de la derniere verification humaine NON suivie d'une reussite.
+    parsed = evenements du + recent au + ancien. La banderole s efface seule
+    des qu un evenement de succes (paquet ouvert, listing 201, mise sniper,
+    captcha_resolu) est plus recent que le dernier evenement captcha."""
+    recov = {"captcha_resolu", "pack_opened", "card_pulled", "drain_done", "sniper_bid"}
+    idx_cap = idx_rec = None
+    for i, e in enumerate(parsed[:120]):
+        blob = (str(e.get("event", "")) + " " + str(e.get("msg", "")) + " "
+                + str(e.get("res", "")) + " " + str(e.get("detail", "")) + " "
+                + str(e.get("action", ""))).lower()
+        cap = ("captcha" in blob or "anti-bot" in blob
+               or "human_verification_required" in blob or "human_check_requis" in blob
+               or "pack_human_check" in blob or "drain_stopped_human_check" in blob
+               or "vérification humaine" in blob or "verification humaine" in blob)
+        rec = (e.get("event") in recov
+               or (e.get("event") == "post_done" and e.get("status") in (200, 201, 202)))
+        if cap and idx_cap is None:
+            idx_cap = i
+        if rec and idx_rec is None:
+            idx_rec = i
+        if idx_cap is not None and idx_rec is not None:
+            break
+    if idx_cap is not None and (idx_rec is None or idx_rec > idx_cap):
+        return parsed[idx_cap].get("ts", "")[11:19]
+    return ""
 
 
 def do_validate(q):
@@ -484,7 +507,7 @@ def do_action(q):
     if typ == "captcha_ok":
         with open(os.path.join(BASE, "captcha_resolu.flag"), "w", encoding="utf-8") as f:
             f.write(now_iso() + "\n")
-        log("panneau_action", action="captcha_resolu")
+        log("captcha_resolu", note="bouton panneau : reprise demandee")
         return {"ok": "confirmé : les mises en vente reprennent au prochain tick du robot"}
     if typ == "vu":
         db = connect_db()
@@ -876,7 +899,7 @@ let top='<div class="top"><div><h2>'+TITRE[tab]+'</h2><div class="sub">'+S.robot
 '<div class="pills"><div class="pill2 rr"><div class="l">wb réels</div><div class="v">'+n(S.balance)+'</div></div>'+
 '<div class="pill2 or"><div class="l">estimé</div><div class="v">'+n(S.portfolio.total)+'</div></div>'+
 '<div class="pill2"><div class="l">cartes</div><div class="v">'+n(S.portfolio.n_cards)+'</div></div></div></div>';
-let human=S.human_check?'<div class="banner captcha" onclick="window.open(&quot;https://www.wiki-masters.com/marketplace&quot;,&quot;_blank&quot;)" title="Cliquer pour ouvrir le site"><b>⚠ Vérification humaine requise</b><span>Le site bloque les mises en vente (détectée à '+S.human_check+') — clique pour le résoudre, les ventes reprennent seules.</span><a class="btn gh" href="https://www.wiki-masters.com/marketplace" target="_blank" onclick="event.stopPropagation()">Résoudre maintenant ↗</a><button class="btn" onclick="captchaOk(event)">C’est résolu ✓</button></div>':'';
+let human=S.human_check?'<div class="banner captcha" onclick="window.open(&quot;'+(S.captcha_url||'https://www.wiki-masters.com/marketplace')+'&quot;,&quot;_blank&quot;)" title="Cliquer pour ouvrir le site"><b>⚠ Vérification humaine requise</b><span>Détectée à '+S.human_check+' — clique pour la résoudre sur le site ; la banderole s’efface seule dès que ça remarche.</span><a class="btn gh" href="'+(S.captcha_url||'https://www.wiki-masters.com/marketplace')+'" target="_blank" onclick="event.stopPropagation()">Résoudre maintenant ↗</a><button class="btn" onclick="captchaOk(event)">C’est résolu ✓</button></div>':'';
 if(tab=='port'){
 m.innerHTML=top+human+hero()+
 '<div class="sparkwrap glass"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;color:var(--mut);margin-bottom:8px">Évolution (30 derniers jours)</div><canvas id="spark"></canvas></div>'+

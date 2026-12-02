@@ -34,7 +34,11 @@ def open_packs(db, session):
         log("pack_open_uncertain", error=res["__error__"])
         return "error", None
     if res.get("error") or res.get("message"):
-        log("pack_none_available", detail=str(res)[:120])
+        detail = str(res)
+        if "human" in detail.lower() or "captcha" in detail.lower() or "anti-bot" in detail.lower():
+            log("pack_human_check", detail=detail[:120])
+            return "human_check", None
+        log("pack_none_available", detail=detail[:120])
         wait = _regen_wait(res.get("next_regen_at"))
         if wait and wait < 1200:
             log("waiting_regen", seconds=int(wait))
