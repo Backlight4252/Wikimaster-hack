@@ -204,8 +204,13 @@ def compute_state():
     except Exception:
         pass
     st["vu_at"] = vu.get("closed_at")
-    st["human_check"] = any("human" in str(e.get("event", "")) or
-                            "human" in str(e.get("msg", "")) for e in parsed[:60])
+    st["human_check"] = ""
+    for e in parsed[:120]:
+        blob = (str(e.get("event", "")) + " " + str(e.get("msg", "")) + " "
+                + str(e.get("res", ""))).lower()
+        if "human" in blob or "captcha" in blob:
+            st["human_check"] = e.get("ts", "")[11:19]
+            break
     return st
 
 
@@ -586,7 +591,7 @@ let top='<div class="top"><div><h2>'+TITRE[tab]+'</h2><div class="sub">'+S.robot
 '<div class="pills"><div class="pill2 rr"><div class="l">wb réels</div><div class="v">'+n(S.balance)+'</div></div>'+
 '<div class="pill2 or"><div class="l">estimé</div><div class="v">'+n(S.portfolio.total)+'</div></div>'+
 '<div class="pill2"><div class="l">cartes</div><div class="v">'+n(S.portfolio.n_cards)+'</div></div></div></div>';
-let human=S.human_check?'<div class="banner"><b>⚠ Vérification humaine requise</b><span>Le site demande un captcha — complète-le dans Firefox puis relance les robots.</span><a href="https://www.wiki-masters.com/" target="_blank">Ouvrir wiki-masters.com ↗</a></div>':'';
+let human=S.human_check?'<div class="banner"><b>⚠ Vérification humaine requise</b><span>Le site demande un captcha (détectée à '+S.human_check+') — complète-le dans Firefox puis relance les robots si besoin.</span><a href="https://www.wiki-masters.com/" target="_blank">Ouvrir wiki-masters.com ↗</a></div>':'';
 if(tab=='port'){
 m.innerHTML=top+human+hero()+
 '<div class="sparkwrap glass"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;color:var(--mut);margin-bottom:8px">Évolution (30 derniers jours)</div><canvas id="spark"></canvas></div>'+
