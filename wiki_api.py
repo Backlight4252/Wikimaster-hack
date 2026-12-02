@@ -192,6 +192,25 @@ def api_get(session, path, params=None):
         return None
 
 
+def _session_pour_post(session):
+    """Session clonee pour les POST, a l'identique du navigateur (preuve HAR 201) :
+    cookie Supabase seul, sous le format decoupe .0/.1 quand le token depasse la
+    taille de chunk, et SANS header Authorization. Les GETs continuent d'utiliser
+    la session d'origine (ils marchent tels quels)."""
+    s = requests.Session()
+    s.headers.update({k: v for k, v in session.headers.items()
+                      if k.lower() not in ("authorization", "content-length")})
+    s.headers["Content-Type"] = "application/json"
+    if AUTH_TOKEN:
+        nom = COOKIE_NAME
+        if len(AUTH_TOKEN) > 3180:
+            s.cookies.set(nom + ".0", AUTH_TOKEN[:3180], domain="www.wiki-masters.com", path="/")
+            s.cookies.set(nom + ".1", AUTH_TOKEN[3180:], domain="www.wiki-masters.com", path="/")
+        else:
+            s.cookies.set(nom, AUTH_TOKEN, domain="www.wiki-masters.com", path="/")
+    return s
+
+
 def api_post(session, path, payload=None, use_bypass=False):
     """Ecriture. Bloquee sauf si WIKI_DRY_RUN=0 ET WIKI_ALLOW_WRITES=1.
     Un POST dont le resultat est incertain n'est JAMAIS rejoue."""
@@ -200,7 +219,7 @@ def api_post(session, path, payload=None, use_bypass=False):
         return None
     human_sleep(2.0, 6.0)
     try:
-        r = session.post(BASE_URL + path, json=payload, timeout=20)
+        r = _session_pour_post(session).post(BASE_URL + path, json=payload, timeout=20)
     except requests.RequestException as e:
         log("post_error", path=path, error=str(e)[:120])
         return {"__error__": str(e)[:120], "__sent__": True}  # envoye mais resultat inconnu
