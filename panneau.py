@@ -382,7 +382,8 @@ def compute_state():
     try:
         reconcile_listings(db)
     except Exception:
-        pass
+        import traceback
+        log("reconcile_erreur", err=traceback.format_exc()[-500:])
     st = {}
     st["auth"] = True
     st["balance"] = get_balance()
@@ -749,7 +750,12 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(b)
             return
         if self.path == "/api/state" and self._auth():
-            self._json(compute_state())
+            try:
+                self._json(compute_state())
+            except Exception:
+                import traceback
+                log("state_erreur", err=traceback.format_exc()[-500:])
+                self._json({"err": "erreur serveur, voir panneau.log"}, 500)
             return
         if self.path.startswith("/api/card/") and self._auth():
             self._json(card_detail(self.path[len("/api/card/"):]))
