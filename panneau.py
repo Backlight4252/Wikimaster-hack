@@ -212,6 +212,10 @@ def _ensure(db):
     db.execute("CREATE TABLE IF NOT EXISTS ventes_site(nid TEXT PRIMARY KEY, titre TEXT, prix REAL, ts TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS flux_wb(nid TEXT PRIMARY KEY, type_n TEXT, titre TEXT, montant REAL, ts TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS collection_analytics(card_id TEXT PRIMARY KEY, title TEXT, rarity TEXT, is_shiny INTEGER, q_score REAL, pageviews INTEGER, copies INTEGER, est_now REAL, potential REAL, recommendation TEXT)")
+    cols = {r[1] for r in db.execute("PRAGMA table_info(collection_analytics)").fetchall()}
+    for col in ("source", "category"):
+        if col not in cols:
+            db.execute("ALTER TABLE collection_analytics ADD COLUMN " + col)
     cols = {r[1] for r in db.execute("PRAGMA table_info(proposals)").fetchall()}
     if "final_price" not in cols:
         db.execute("ALTER TABLE proposals ADD COLUMN final_price REAL")
@@ -992,7 +996,8 @@ return '<div class="hero glass"><div><div class="lab">Valeur estimée du portefe
 '<div class="big">'+n(S.portfolio.total)+' wb</div>'+
 (d==null?'':'<div class="delta '+(d>=0?'up':'dn')+'">'+(d>=0?'▲ +':'▼ ')+n(Math.round(d))+' wb <span class="when">depuis ton dernier « marquer comme vu » ('+h(ecart())+')</span></div>')+
 '</div><div style="text-align:right"><button class="btn gh" onclick="post(&quot;/api/action&quot;,{type:&quot;vu&quot;}).then(load)">Marquer comme vu</button>'+
-'<div class="note">Clique pour figer la valeur actuelle : le delta mesure ensuite ton gain/perte depuis ce point (imédiat, sans confirmation).</div>'+\n'<div class=\"note\" style=\"margin-top:4px\">Gain r\u00e9alis\u00e9 (reventes - achats, pertes incluses ; cartes de paquets comptent au prix de vente entier) : <b style=\"color:'+(S.gain_realise>=0?'var(--acc2)':'#ff9d9d')+'\">'+(S.gain_realise>=0?'+':'')+n(S.gain_realise)+' wb</b></div></div></div>'}
+'<div class="note">Clique pour figer la valeur actuelle : le delta mesure ensuite ton gain/perte depuis ce point (imédiat, sans confirmation).</div>'+
+'<div class="note" style="margin-top:4px">Gain r\u00e9alis\u00e9 (reventes - achats, pertes incluses ; cartes de paquets comptent au prix de vente entier) : <b style="color:'+(S.gain_realise>=0?'var(--acc2)':'#ff9d9d')+'">'+(S.gain_realise>=0?'+':'')+n(S.gain_realise)+' wb</b></div></div></div>'}
 function render(){
 if(!S)return;$('#nav').style.display='flex';$('#main').style.display='block';$('#login').style.display='none';
 $('#bval').textContent=S.pending.length;$('#bacc').textContent=S.accepted.length;$('#bven').textContent=S.listings.length;
@@ -1180,5 +1185,5 @@ def _precharge():
 if __name__ == "__main__":
     threading.Thread(target=_precharge, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
-    print("WikiPanneau v12 sur http://127.0.0.1:" + str(PORT) + " — PIN dans .env (PANEL_PIN)")
+    print("WikiPanneau v13 sur http://127.0.0.1:" + str(PORT) + " — PIN dans .env (PANEL_PIN)")
     srv.serve_forever()
