@@ -2,17 +2,21 @@
 - Max 5 encheres simultanees (controle client + verif /api/marketplace/mine)
 - Prix de depart calibre sur la mediane ponderee, jamais sous le min du marche
 - Durtee d'enchere configurable (voir DURATION_MIN)
-DRY_RUN (defaut) : propose les ventes sans rien lister."""
+DRY_RUN (defaut) : propose les ventes sans rien lister.
+AUTO_LISTE=1 dans .env : l algo liste lui-meme les meilleures cartes des que
+un slot est libre (meme pricing, meme blacklist, meme anti-doublon) ; les
+propositions passent alors directement en statut listed, sans attente de ok."""
 import random
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-from wiki_api import (ALLOW_WRITES, DRY_RUN, USER_ID, api_get, api_post,
+from wiki_api import (ALLOW_WRITES, DRY_RUN, ENV, USER_ID, api_get, api_post,
                       connect_db, estimate_card, instance_unique, log, now_iso,
                       parse_iso, make_session)
 
 MAX_CONCURRENT = 5
+AUTO_LISTE = ENV.get("AUTO_LISTE", "0") == "1"   # 1 = l algo liste seul les meilleures cartes (sans attente de ok)
 FILE_MAX = 20               # plafond de la file de propositions en attente
 MIN_CONFIDENCE = 0.4        # 0 a 1 : en dessous, on attend plus de donnees
 DURATION_MIN = 60
@@ -161,6 +165,14 @@ def sales_tick(db, session):
     db.execute("DELETE FROM proposals WHERE status='pending' AND card_id IN "
                "(SELECT card_id FROM listings WHERE status='active')")
     db.commit()
+    if AUTO_LISTE:
+        n_auto = db.execute("UPDATE proposals SET status='accepted' WHERE id IN "
+                            "(SELECT id FROM proposals WHERE status='pending' ORDER BY score DESC LIMIT ?)",
+                            (MAX_CONCURRENT,)).rowcount
+        if n_auto:
+            db.commit()
+            log("auto_ok", n=n_auto,
+                note="mode auto : meilleures propositions acceptees sans attente de ok")
     acc = db.execute("""SELECT id, card_id, base_price, duration_min, is_shiny FROM proposals
                      WHERE status='accepted'
                      ORDER BY COALESCE(prio,0) DESC, (COALESCE(est,0)-base_price) DESC LIMIT 3""").fetchall()
@@ -206,9 +218,6 @@ def sales_tick(db, session):
         pot = prow[0] if prow and prow[0] is not None else 50.0
         scored.append((e["estimate"] * (0.25 + 0.75 * liq) * (1.0 - 0.6 * pot / 100.0), e, c, pot, shiny))
     scored.sort(key=lambda t: t[0], reverse=True)
-    if not scored:
-        log("sales_tick", note="aucun candidat")
-        return
 
     for s, est, card, pot, shiny in scored:
         if db.execute("SELECT COUNT(*) FROM proposals WHERE status='pending'").fetchone()[0] >= FILE_MAX:
@@ -224,7 +233,9 @@ def sales_tick(db, session):
                          (card["id"],)).fetchone()
         dup2 = db.execute("SELECT 1 FROM listings WHERE card_id=? AND status='active'",
                           (card["id"],)).fetchone()
-        if dup or dup2:
+        dup_err = db.execute("SELECT 1 FROM proposals WHERE card_id=? AND status='error'",
+                             (card["id"],)).fetchone()
+        if dup or dup2 or (AUTO_LISTE and dup_err):
             continue
         db.execute("""INSERT INTO proposals(card_id, title, rarity, est, conf, base_price,
             duration_min, score, proposed_at, status, is_shiny) VALUES(?,?,?,?,?,?,?,?,?,'pending',?)""",
