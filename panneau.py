@@ -118,8 +118,9 @@ def reconcile_listings(db):
     ids = {s.get(k) for s in (mine.get("selling") or [])
            for k in ("id", "auction_id") if isinstance(s, dict) and s.get(k)}
     _mine_cache["ids"] = ids
-    rows = db.execute("SELECT auction_id, card_id FROM listings WHERE status='active'").fetchall()
-    for aid, card_id in rows:
+    rows = db.execute("SELECT auction_id, card_id, listed_at, duration_min "
+                      "FROM listings WHERE status='active'").fetchall()
+    for aid, card_id, listed_at, dur in rows:
         if aid in ids:
             continue
         d = api_get(make_session(), "/api/marketplace/" + aid)
@@ -128,6 +129,20 @@ def reconcile_listings(db):
         final = a.get("final_price") if isinstance(a, dict) else None
         st_a = a.get("status") if isinstance(a, dict) else None
         vendu = final is not None or st_a in ("settled_sold", "sold")
+        fini = vendu or (st_a is not None and st_a not in ("active", "settled", "settled_sold"))
+        if not fini:
+            age = None
+            try:
+                debut = datetime.fromisoformat(listed_at)
+                if debut.tzinfo is None:
+                    debut = debut.replace(tzinfo=timezone.utc)
+                age = (datetime.now(timezone.utc) - debut).total_seconds() / 60
+            except Exception:
+                age = None
+            if age is not None and age > (dur or 10) + 10:
+                fini = True
+        if not fini:
+            continue
         db.execute("UPDATE listings SET status='settled', final_price=? WHERE auction_id=?",
                    (final if vendu else None, aid))
         db.execute("""UPDATE proposals SET status=?, final_price=?, sold_at=?
@@ -194,6 +209,7 @@ def card_detail(card_id):
 def _ensure(db):
     db.execute("CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT, title TEXT, rarity TEXT, est REAL, conf REAL, base_price REAL, duration_min INTEGER, score REAL, proposed_at TEXT, status TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS collection_value_history(snapshot_date TEXT PRIMARY KEY, total REAL, n_cards INTEGER)")
+    db.execute("CREATE TABLE IF NOT EXISTS ventes_site(nid TEXT PRIMARY KEY, titre TEXT, prix REAL, ts TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS collection_analytics(card_id TEXT PRIMARY KEY, title TEXT, rarity TEXT, is_shiny INTEGER, q_score REAL, pageviews INTEGER, copies INTEGER, est_now REAL, potential REAL, recommendation TEXT)")
     cols = {r[1] for r in db.execute("PRAGMA table_info(proposals)").fetchall()}
     if "final_price" not in cols:
@@ -252,6 +268,63 @@ def _graphe_point(db):
             pass
 
 
+_VENTES_F = {"pos": 0, "ino": None}
+
+
+def _sync_ventes_site(db):
+    """Ventes detectees via les notifications du site (marketplace_auction_sold).
+    Complete ce que monitor_listings / reconcile n'ont pas vu : ventes faites
+    hors du bot ou archivees a tort. Reprise incrementale de log.jsonl."""
+    path = os.path.join(BASE, "log.jsonl")
+    try:
+        stt = os.stat(path)
+    except OSError:
+        return
+    ino = getattr(stt, "st_ino", None)
+    if _VENTES_F["ino"] is not None and ino != _VENTES_F["ino"]:
+        _VENTES_F["pos"] = 0
+    _VENTES_F["ino"] = ino
+    if stt.st_size < _VENTES_F["pos"]:
+        _VENTES_F["pos"] = 0
+    if stt.st_size == _VENTES_F["pos"]:
+        return
+    with open(path, encoding="utf-8", errors="replace") as f:
+        f.seek(_VENTES_F["pos"])
+        nouveau = f.read()
+        _VENTES_F["pos"] = f.tell()
+    for line in nouveau.splitlines():
+        if "marketplace_auction_sold" not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        if e.get("type") != "marketplace_auction_sold":
+            continue
+        msg = str(e.get("msg") or "")
+        m = re.search(chr(171) + r"\s*(.+?)\s*" + chr(187), msg)
+        titre = m.group(1).strip() if m else ""
+        mp = re.search(r"pour (\d+(?:[.,]\d+)?) wikibidous", msg)
+        try:
+            prix = (float(e["prix"]) if e.get("prix") is not None
+                    else (float(mp.group(1).replace(",", ".")) if mp else None))
+        except Exception:
+            prix = None
+        if not titre or prix is None:
+            continue
+        ts = e.get("ts") or now_iso()
+        nid = str(e.get("id") or (titre + "@" + ts))
+        db.execute("INSERT OR IGNORE INTO ventes_site(nid, titre, prix, ts) VALUES(?,?,?,?)",
+                   (nid, titre, prix, ts))
+        db.execute("""UPDATE proposals SET status='sold', final_price=?, sold_at=?
+                      WHERE title=? AND status IN ('expiree','listed','accepted')""",
+                   (prix, ts, titre))
+        db.execute("""UPDATE proposals SET final_price=?, sold_at=?
+                      WHERE title=? AND status='sold' AND final_price IS NULL""",
+                   (prix, ts, titre))
+    db.commit()
+
+
 def compute_state():
     db = connect_db()
     _ensure(db)
@@ -264,6 +337,7 @@ def compute_state():
     st["balance"] = get_balance()
     st["allow_writes"] = ALLOW_WRITES
     _graphe_point(db)
+    _sync_ventes_site(db)
     hist = db.execute("SELECT snapshot_date, total, n_cards FROM collection_value_history "
                       "ORDER BY snapshot_date DESC LIMIT 60").fetchall()
     st["portfolio"] = {"hist": hist[::-1], "total": hist[0][1] if hist else None,
@@ -311,9 +385,19 @@ def compute_state():
     else:
         st["next_free_epoch"] = None
         st["next_free_min"] = None
-    st["vendues"] = db.execute("""SELECT card_id, title, rarity, base_price, final_price, est, sold_at
+    vendues = [list(r) for r in db.execute("""SELECT card_id, title, rarity, base_price, final_price, est, sold_at
         FROM proposals WHERE status='sold' AND final_price IS NOT NULL
-        ORDER BY sold_at DESC LIMIT 25""").fetchall()
+        ORDER BY sold_at DESC LIMIT 25""").fetchall()]
+    titres_vus = {str(r[1]) for r in vendues}
+    for titre, prix, ts in db.execute(
+            "SELECT titre, prix, ts FROM ventes_site ORDER BY ts DESC").fetchall():
+        if titre and titre not in titres_vus and len(vendues) < 25:
+            prow = db.execute("SELECT rarity, base_price FROM proposals WHERE title=? "
+                              "ORDER BY proposed_at DESC LIMIT 1", (titre,)).fetchone()
+            vendues.append([None, titre, (prow[0] if prow and prow[0] else ""),
+                            (prow[1] if prow else None), prix, None, ts])
+            titres_vus.add(titre)
+    st["vendues"] = vendues
     st["bilan"] = db.execute("""SELECT COUNT(*), COALESCE(SUM(final_price-base_price),0),
         COALESCE(SUM(final_price-est),0) FROM proposals
         WHERE status='sold' AND final_price IS NOT NULL""").fetchone()
@@ -936,7 +1020,7 @@ S.listings.map(l=>'<tr><td class="ttl tclick" data-fiche="'+h(l[0])+'">'+h(l[4])
 :'<div class="empty glass">Aucune ench&egrave;re active &mdash; accepte des cartes dans &laquo; &Agrave; valider &raquo;, l\u2019algo les liste d&egrave;s qu\u2019un slot se lib&egrave;re.</div>')+
 '<h3>Ventes termin&eacute;es <span class="hint">25 derni&egrave;res</span></h3>'+
 (S.vendues.length?'<div class="panel glass"><table><tr><th>Carte</th><th>Raret&eacute;</th><th>D&eacute;part</th><th>Vendu</th><th>Gain</th><th>&Agrave;</th></tr>'+
-S.vendues.map(v=>{let g=Math.round((v[4]-v[3])*10)/10;return '<tr><td class="ttl tclick" data-fiche="'+h(v[0])+'">'+h(v[1])+'</td><td><span class="rt r-'+h(RCOL[v[2]]||'C')+'">'+h(v[2])+'</span></td><td>'+n(v[3])+' wb</td><td><b>'+n(v[4])+' wb</b></td><td style="font-weight:700;color:'+(g>=0?'var(--acc2)':'#ff9d9d')+'">'+(g>=0?'+':'')+n(g)+'</td><td>'+(v[6]||'').slice(11,16)+'</td></tr>'}).join('')+'</table></div>'
+S.vendues.map(v=>{let g=(v[3]==null?null:Math.round((v[4]-v[3])*10)/10);return '<tr><td class="ttl tclick" data-fiche="'+h(v[0])+'">'+h(v[1])+'</td><td><span class="rt r-'+h(RCOL[v[2]]||'C')+'">'+h(v[2])+'</span></td><td>'+(v[3]==null?'&mdash;':n(v[3])+' wb')+'</td><td><b>'+n(v[4])+' wb</b></td><td style="font-weight:700;color:'+(g==null?'var(--mut)':(g>=0?'var(--acc2)':'#ff9d9d'))+'">'+(g==null?'&mdash;':(g>=0?'+':'')+n(g))+'</td><td>'+(v[6]||'').slice(11,16)+'</td></tr>'}).join('')+'</table></div>'
 :'<div class="empty glass">Aucune vente termin&eacute;e pour l\u2019instant &mdash; les ench&egrave;res durent 10 &agrave; 30 min, le bilan se remplit d&egrave;s la premi&egrave;re vente.</div>')}
 else if(tab=='logs'){
 m.innerHTML=top+human+'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><span class="note">Chaque événement est traduit et expliqué.</span><div class="seg"><button class="'+(brut?'':'on')+'" onclick="brut=false;render()">Clair</button><button class="'+(brut?'on':'')+'" onclick="brut=true;render()">Brut</button></div></div>'+

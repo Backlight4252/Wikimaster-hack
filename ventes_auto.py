@@ -8,6 +8,7 @@ un slot est libre (meme pricing, meme blacklist, meme anti-doublon) ; les
 propositions passent alors directement en statut listed, sans attente de ok."""
 import os
 import random
+import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -492,9 +493,14 @@ def check_notifications(session):
         tit = str(data.get("title") or n.get("title") or "")
         msg = str(data.get("message") or n.get("message") or "")
         VUS.add(nid)
+        tp = str(n.get("type") or "?")
+        extra = {}
+        if tp == "marketplace_auction_sold":
+            mp = re.search(r"pour (\d+(?:[.,]\d+)?) wikibidous", msg)
+            if mp:
+                extra["prix"] = float(mp.group(1).replace(",", "."))
         log("notification", id=nid[:10],
-            type=str(n.get("type") or "?"),
-            msg=(tit + " | " + msg)[:110])
+            type=tp, msg=(tit + " | " + msg)[:110], **extra)
 
 
 def main():
