@@ -110,6 +110,11 @@ def candidates(db, session, blacklist):
 
 def sales_tick(db, session):
     blacklist = load_blacklist()
+    db.execute("DELETE FROM proposals WHERE status='pending' AND card_id IN "
+               "(SELECT card_id FROM proposals WHERE status IN ('accepted','listed'))")
+    db.execute("DELETE FROM proposals WHERE status='pending' AND card_id IN "
+               "(SELECT card_id FROM listings WHERE status='active')")
+    db.commit()
     acc = db.execute("SELECT id, card_id, base_price, duration_min FROM proposals "
                      "WHERE status='accepted' ORDER BY proposed_at LIMIT 3").fetchall()
     if acc:
@@ -159,9 +164,12 @@ def sales_tick(db, session):
         rarity = card.get("rarity", "C")
         price = compute_base_price(db, est, rarity)
         duration = pick_duration(db, rarity)
-        dup = db.execute("SELECT 1 FROM proposals WHERE card_id=? AND status='pending'",
+        dup = db.execute("SELECT 1 FROM proposals WHERE card_id=? AND "
+                         "status IN ('pending','accepted','listed')",
                          (card["id"],)).fetchone()
-        if dup:
+        dup2 = db.execute("SELECT 1 FROM listings WHERE card_id=? AND status='active'",
+                          (card["id"],)).fetchone()
+        if dup or dup2:
             continue
         db.execute("""INSERT INTO proposals(card_id, title, rarity, est, conf, base_price,
             duration_min, score, proposed_at, status) VALUES(?,?,?,?,?,?,?,?,?,'pending')""",
