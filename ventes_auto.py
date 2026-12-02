@@ -77,6 +77,15 @@ def rarity_liq(db, rarity):
 def compute_base_price(db, est, rarity):
     est_v = est["estimate"] * STRAT_FACTOR.get(STRATEGY, 1.0)
     floor = market_floor(db, rarity)
+    fails = db.execute("SELECT fails FROM rarity_fails WHERE rarity=?",
+                       (rarity,)).fetchone()
+    if floor and fails and fails[0] >= 2:
+        floor = round(floor * 0.9, 1)
+        cle = "floor_" + rarity
+        if cle not in VUS:
+            VUS.add(cle)
+            log("floor_baisse", rarity=rarity, echecs=fails[0],
+                note="2 echecs consecutifs -> plancher marche x0.9")
     ask = best_ask(db, rarity)
     price = est_v
     if ask:
@@ -88,7 +97,7 @@ def compute_base_price(db, est, rarity):
 
 
 def candidates(db, session, blacklist):
-    """Toute la collection : pages 0 a 7 (50 cartes/page), stop a la page incomplete."""
+    """Toute la collection (15 pages) : [(card, is_shiny)], stop a la page incomplete."""
     words = [b.lower() for b in blacklist if len(b) >= 3]
     out = []
     for page in range(15):
@@ -102,7 +111,7 @@ def candidates(db, session, blacklist):
             t = (card.get("wikipedia_title") or card.get("title") or "").lower()
             if t and any(w in t for w in words):
                 continue
-            out.append(card)
+            out.append((card, bool(item.get("is_shiny"))))
         if len(items) < 50:
             break
     log("collection_scan", cartes=len(out), pages=page + 1)
@@ -111,14 +120,18 @@ def candidates(db, session, blacklist):
 
 _OWN_TS = [0.0]
 _OWN_MAP = {}
+_OWN_SHINY = {}
 
 
 def owned_map(session):
     """{card_id modele : id d'exemplaire} — le POST /api/marketplace attend l'id
-    d'exemplaire dans le champ card_id (confirme par HAR 201 du site). Cache 300 s."""
+    d'exemplaire dans le champ card_id (confirme par HAR 201 du site). Cache 300 s.
+    Remplit aussi _OWN_SHINY : {(card_id, shiny) : id exemplaire} pour lister le
+    bon exemplaire quand la carte existe en version normale ET shiny."""
     if _OWN_MAP and time.time() - _OWN_TS[0] < 300:
         return _OWN_MAP
     m = {}
+    ms = {}
     for page in range(15):
         d = api_get(session, "/api/my-collection",
                     params={"page": page, "stats": 0, "sort": "rarity"})
@@ -126,11 +139,14 @@ def owned_map(session):
         for item in items:
             card = item.get("card", {})
             if card.get("id") and item.get("id"):
-                m[card["id"]] = item["id"]
+                m.setdefault(card["id"], item["id"])
+                ms[(card["id"], int(bool(item.get("is_shiny"))))] = item["id"]
         if len(items) < 50:
             break
     _OWN_MAP.clear()
     _OWN_MAP.update(m)
+    _OWN_SHINY.clear()
+    _OWN_SHINY.update(ms)
     _OWN_TS[0] = time.time()
     return _OWN_MAP
 
@@ -145,12 +161,12 @@ def sales_tick(db, session):
     db.execute("DELETE FROM proposals WHERE status='pending' AND card_id IN "
                "(SELECT card_id FROM listings WHERE status='active')")
     db.commit()
-    acc = db.execute("SELECT id, card_id, base_price, duration_min FROM proposals "
+    acc = db.execute("SELECT id, card_id, base_price, duration_min, is_shiny FROM proposals "
                      "WHERE status='accepted' ORDER BY proposed_at LIMIT 3").fetchall()
     if acc:
         slots = free_slots(db, session)
         own = owned_map(session)
-        for pid, cid, price, dur in acc:
+        for pid, cid, price, dur, shiny in acc:
             if slots <= 0:
                 break
             if cid not in own:
@@ -158,7 +174,7 @@ def sales_tick(db, session):
                 db.commit()
                 log("listing_skip", card=cid[:8], note="carte non possedee, proposition refusee")
                 continue
-            res = list_card(session, db, cid, price, dur)
+            res = list_card(session, db, cid, price, dur, bool(shiny))
             if res and not res.get("__error__"):
                 db.execute("UPDATE proposals SET status='listed' WHERE id=?", (pid,))
                 slots -= 1
@@ -175,25 +191,25 @@ def sales_tick(db, session):
     busy.discard(None)
     if busy:
         log("sales_tick", note="deja en vente, exclus : " + str(len(busy)))
-        cards = [c for c in cards if c.get("id") not in busy]
+        cards = [(c, sh) for c, sh in cards if c.get("id") not in busy]
     scored = []
-    for c in cards:
+    for c, shiny in cards:
         if not c.get("id"):
             continue
-        e = estimate_card(db, c["id"], c.get("rarity", "C"))
+        e = estimate_card(db, c["id"], c.get("rarity", "C"), shiny)
         if e["confidence"] < MIN_CONFIDENCE:
             continue
         liq = rarity_liq(db, c.get("rarity", "C"))
         prow = db.execute("SELECT potential FROM collection_analytics WHERE card_id=?",
                           (c["id"],)).fetchone()
         pot = prow[0] if prow and prow[0] is not None else 50.0
-        scored.append((e["estimate"] * (0.25 + 0.75 * liq) * (1.0 - 0.6 * pot / 100.0), e, c, pot))
+        scored.append((e["estimate"] * (0.25 + 0.75 * liq) * (1.0 - 0.6 * pot / 100.0), e, c, pot, shiny))
     scored.sort(key=lambda t: t[0], reverse=True)
     if not scored:
         log("sales_tick", note="aucun candidat")
         return
 
-    for s, est, card, pot in scored:
+    for s, est, card, pot, shiny in scored:
         if db.execute("SELECT COUNT(*) FROM proposals WHERE status='pending'").fetchone()[0] >= FILE_MAX:
             if time.time() - _FILE_PLEINE_TS[0] > 600:
                 _FILE_PLEINE_TS[0] = time.time()
@@ -210,13 +226,13 @@ def sales_tick(db, session):
         if dup or dup2:
             continue
         db.execute("""INSERT INTO proposals(card_id, title, rarity, est, conf, base_price,
-            duration_min, score, proposed_at, status) VALUES(?,?,?,?,?,?,?,?,?,'pending')""",
+            duration_min, score, proposed_at, status, is_shiny) VALUES(?,?,?,?,?,?,?,?,?,'pending',?)""",
             (card["id"], card.get("wikipedia_title") or card.get("title"),
              rarity, est["estimate"], est["confidence"], price, duration,
-             round(s, 1), now_iso()))
+             round(s, 1), now_iso(), int(shiny)))
         db.commit()
         log("proposal_queued", card=card["id"][:8], rarity=rarity, est=est["estimate"],
-            base_price=price, duration=duration, score=round(s, 1), pot=pot)
+            base_price=price, duration=duration, score=round(s, 1), pot=pot, shiny=int(shiny))
 
 
 
@@ -240,6 +256,11 @@ def monitor_listings(db, session):
                                (aid,))
                     db.execute("""UPDATE proposals SET status='expiree'
                                   WHERE card_id=? AND status IN ('listed','accepted')""", (card_id,))
+                    rrow = db.execute("SELECT rarity FROM proposals WHERE card_id=?",
+                                      (card_id,)).fetchone()
+                    if rrow and rrow[0]:
+                        db.execute("""INSERT INTO rarity_fails(rarity, fails) VALUES(?,1)
+                                      ON CONFLICT(rarity) DO UPDATE SET fails=fails+1""", (rrow[0],))
                     db.commit()
                     log("sale_settled", card=card_id[:8], est=base, final=None,
                         resultat="expire", note="enchere archivee (introuvable), slot libere")
@@ -247,11 +268,18 @@ def monitor_listings(db, session):
         a = d.get("auction") if isinstance(d.get("auction"), dict) else d
         if "status" not in a:
             debut = parse_iso(listed_at or "")
+            if debut and debut.tzinfo is None:
+                debut = debut.replace(tzinfo=timezone.utc)
             if debut and datetime.now(timezone.utc) >= debut + timedelta(minutes=dur + 10):
                 db.execute("UPDATE listings SET status='settled', final_price=NULL WHERE auction_id=?",
                            (aid,))
                 db.execute("""UPDATE proposals SET status='expiree'
                               WHERE card_id=? AND status IN ('listed','accepted')""", (card_id,))
+                rrow = db.execute("SELECT rarity FROM proposals WHERE card_id=?",
+                                  (card_id,)).fetchone()
+                if rrow and rrow[0]:
+                    db.execute("""INSERT INTO rarity_fails(rarity, fails) VALUES(?,1)
+                                  ON CONFLICT(rarity) DO UPDATE SET fails=fails+1""", (rrow[0],))
                 db.commit()
                 log("sale_settled", card=card_id[:8], est=base, final=None,
                     resultat="expire", note="enchere introuvable via API, expiree par delai local")
@@ -265,6 +293,11 @@ def monitor_listings(db, session):
                           WHERE card_id=? AND status IN ('listed','accepted')""",
                        ("sold" if vendu else "expiree", final if vendu else None,
                         now_iso() if vendu else None, card_id))
+            rrow = db.execute("SELECT rarity FROM proposals WHERE card_id=?",
+                              (card_id,)).fetchone()
+            if rrow and rrow[0]:
+                db.execute("INSERT INTO rarity_fails(rarity, fails) VALUES(?,0) "
+                           "ON CONFLICT(rarity) DO UPDATE SET fails=0", (rrow[0],))
             db.commit()
             log("sale_settled", card=card_id[:8], est=base, final=final,
                 resultat="vendu" if vendu else "expire",
@@ -284,9 +317,10 @@ def monitor_listings(db, session):
                 # POST /api/marketplace/{id}/reprice : payload a confirmer aussi
 
 
-def list_card(session, db, card_id: str, base_price: float, duration_min: int = DURATION_MIN):
+def list_card(session, db, card_id: str, base_price: float, duration_min: int = DURATION_MIN,
+              is_shiny: bool = False):
     own = owned_map(session)
-    copy_id = own.get(card_id)
+    copy_id = _OWN_SHINY.get((card_id, int(bool(is_shiny)))) or own.get(card_id)
     if not copy_id:
         log("listing_skip", card=card_id[:8], note="carte non possedee (garde), pas de POST")
         return {"__error__": "not_owned", "error": "carte non possedee"}
@@ -302,6 +336,7 @@ def list_card(session, db, card_id: str, base_price: float, duration_min: int = 
         if "poss" in str(res.get("error", "")):
             _OWN_TS[0] = 0.0
             _OWN_MAP.clear()
+            _OWN_SHINY.clear()
     if res and not res.get("__error__"):
         db.execute(
             "INSERT OR REPLACE INTO listings(auction_id, card_id, listed_at, base_price, duration_min, status) VALUES(?,?,?,?,?,?)",
@@ -320,6 +355,10 @@ def ensure_sales_tables(db):
         db.execute("ALTER TABLE proposals ADD COLUMN final_price REAL")
     if "sold_at" not in cols:
         db.execute("ALTER TABLE proposals ADD COLUMN sold_at TEXT")
+    if "is_shiny" not in cols:
+        db.execute("ALTER TABLE proposals ADD COLUMN is_shiny INTEGER DEFAULT 0")
+    db.execute("""CREATE TABLE IF NOT EXISTS rarity_fails(
+        rarity TEXT PRIMARY KEY, fails INTEGER DEFAULT 0)""")
     db.commit()
 
 
@@ -335,19 +374,19 @@ def list_proposals(db):
 
 
 def approve(db, session, prefix):
-    rows = db.execute("SELECT card_id, title, base_price, duration_min FROM proposals "
+    rows = db.execute("SELECT card_id, title, base_price, duration_min, is_shiny FROM proposals "
                       "WHERE status='pending' AND card_id LIKE ? ORDER BY score DESC",
                       (prefix + "%",)).fetchall()
     if not rows:
         print("aucune proposition en attente pour :", prefix)
         return
     slots = free_slots(db, session)
-    for cid, title, price, dur in rows:
+    for cid, title, price, dur, shiny in rows:
         if slots <= 0:
             print("plus de slot libre : relance 'ok' apres une vente")
             return
-        log("manual_listing", card=cid[:8], base_price=price, duration=dur)
-        res = list_card(session, db, cid, price, dur)
+        log("manual_listing", card=cid[:8], base_price=price, duration=dur, shiny=shiny)
+        res = list_card(session, db, cid, price, dur, bool(shiny))
         if res and not res.get("__error__"):
             db.execute("UPDATE proposals SET status='listed' WHERE card_id=?", (cid,))
             print("liste :", title, "| base", price, "wb |", dur, "min")
