@@ -90,7 +90,7 @@ def candidates(db, session, blacklist):
     """Toute la collection : pages 0 a 7 (50 cartes/page), stop a la page incomplete."""
     words = [b.lower() for b in blacklist if len(b) >= 3]
     out = []
-    for page in range(8):
+    for page in range(15):
         d = api_get(session, "/api/my-collection",
                     params={"page": page, "stats": 0, "sort": "rarity"})
         items = (d or {}).get("collection") or []
@@ -109,28 +109,29 @@ def candidates(db, session, blacklist):
 
 
 _OWN_TS = [0.0]
-_OWN_IDS = set()
+_OWN_MAP = {}
 
 
-def owned_ids(session):
-    """Ids des cartes reellement possedees, cache 300 s pour eviter les 409."""
-    if _OWN_IDS and time.time() - _OWN_TS[0] < 300:
-        return _OWN_IDS
-    ids = set()
-    for page in range(8):
+def owned_map(session):
+    """{card_id modele : id d'exemplaire} — le POST /api/marketplace attend l'id
+    d'exemplaire dans le champ card_id (confirme par HAR 201 du site). Cache 300 s."""
+    if _OWN_MAP and time.time() - _OWN_TS[0] < 300:
+        return _OWN_MAP
+    m = {}
+    for page in range(15):
         d = api_get(session, "/api/my-collection",
                     params={"page": page, "stats": 0, "sort": "rarity"})
         items = (d or {}).get("collection") or []
         for item in items:
             card = item.get("card", {})
-            if card.get("id"):
-                ids.add(card["id"])
+            if card.get("id") and item.get("id"):
+                m[card["id"]] = item["id"]
         if len(items) < 50:
             break
-    _OWN_IDS.clear()
-    _OWN_IDS.update(ids)
+    _OWN_MAP.clear()
+    _OWN_MAP.update(m)
     _OWN_TS[0] = time.time()
-    return _OWN_IDS
+    return _OWN_MAP
 
 
 _FILE_PLEINE_TS = [0.0]
@@ -147,7 +148,7 @@ def sales_tick(db, session):
                      "WHERE status='accepted' ORDER BY proposed_at LIMIT 3").fetchall()
     if acc:
         slots = free_slots(db, session)
-        own = owned_ids(session)
+        own = owned_map(session)
         for pid, cid, price, dur in acc:
             if slots <= 0:
                 break
@@ -247,18 +248,23 @@ def monitor_listings(db, session):
 
 
 def list_card(session, db, card_id: str, base_price: float, duration_min: int = DURATION_MIN):
-    if card_id not in owned_ids(session):
+    own = owned_map(session)
+    copy_id = own.get(card_id)
+    if not copy_id:
         log("listing_skip", card=card_id[:8], note="carte non possedee (garde), pas de POST")
         return {"__error__": "not_owned", "error": "carte non possedee"}
     if duration_min not in DURATIONS_ALLOWED:
         duration_min = min(DURATIONS_ALLOWED, key=lambda d: abs(d - duration_min))
     base = max(1, int(round(base_price)))
-    payload = {"card_id": card_id, "base_amount": base, "duration_minutes": duration_min}
+    payload = {"card_id": copy_id, "base_amount": base, "duration_minutes": duration_min}
     res = api_post(session, "/api/marketplace", payload)
     if res and not res.get("__error__") and not (res.get("id") or res.get("auction_id")):
         log("listing_rejected", card=card_id[:8], status=res.get("status"), detail=str(res)[:160])
         res = dict(res)
         res["__error__"] = res.get("error") or "post_rejected"
+        if "poss" in str(res.get("error", "")):
+            _OWN_TS[0] = 0.0
+            _OWN_MAP.clear()
     if res and not res.get("__error__"):
         db.execute(
             "INSERT OR REPLACE INTO listings(auction_id, card_id, listed_at, base_price, duration_min, status) VALUES(?,?,?,?,?,?)",
