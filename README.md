@@ -24,6 +24,18 @@ manuelle), détecteur de flips/snipes et dashboard local.
    s'arrête proprement si le site demande une vérification humaine.
 6. `dashboard.py` génère une page HTML locale (JSONP, ~5 s de rafraîchissement)
    avec KPIs, snipes en direct, propositions, notifications et graphiques.
+7. `panneau.py` — **WikiPanneau** : serveur web local (127.0.0.1:8765, stdlib
+   uniquement) avec interface en verre dépoli sur le thème WikiMasters :
+   - Portefeuille : double solde (wb réels / estimation), delta depuis la
+     dernière visite, courbe d'évolution 30 jours, top 5 valeurs / croissance /
+     essoufflées.
+   - À valider : chaque proposition en carte (✓ accepter = l'algo vend au
+     meilleur moment · ⚡ express 10 min · ✗ refus définitif = blacklist ID).
+   - Logs traduits en français avec bascule brut, santé des robots par pastilles,
+     actions système (stopper/relancer les robots, ouvrir un paquet, annuler une
+     enchère) avec double confirmation, bannière rouge cliquable si vérification
+     humaine requise.
+   - Accès protégé par PIN (`PANEL_PIN` dans `.env`, 1234 par défaut).
 
 ## Lancement (Windows 11, PowerShell 7)
 
@@ -33,6 +45,7 @@ manuelle), détecteur de flips/snipes et dashboard local.
 - `.\redemarre_tout.bat` — redémarre tout (attente 70 s).
 - `.\arrete_tout.bat` — tout couper.
 - `.\dashboard.bat` / `.\dashboard_stop.bat` — dashboard local.
+- Panneau : `python panneau.py` puis http://127.0.0.1:8765 (PIN dans `.env`).
 
 Chaîne de maintenance : `refresh_cookie.py` (recrée le token depuis les cookies
 Firefox), `historique_prix.py` + `sales_from_history.py` (enrichit le cache de
