@@ -110,6 +110,20 @@ def candidates(db, session, blacklist):
 
 def sales_tick(db, session):
     blacklist = load_blacklist()
+    acc = db.execute("SELECT id, card_id, base_price, duration_min FROM proposals "
+                     "WHERE status='accepted' ORDER BY proposed_at LIMIT 3").fetchall()
+    if acc:
+        slots = free_slots(db, session)
+        for pid, cid, price, dur in acc:
+            if slots <= 0:
+                break
+            res = list_card(session, db, cid, price, dur)
+            if res and not res.get("__error__"):
+                db.execute("UPDATE proposals SET status='listed' WHERE id=?", (pid,))
+                slots -= 1
+            else:
+                db.execute("UPDATE proposals SET status='error' WHERE id=?", (pid,))
+            db.commit()
     cards = candidates(db, session, blacklist)
     mine = api_get(session, "/api/marketplace/mine")
     selling = mine.get("selling") if isinstance(mine, dict) else None
