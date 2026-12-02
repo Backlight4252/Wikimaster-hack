@@ -1,0 +1,312 @@
+"""Surveille les ventes de mes cartes selon les donnees de analyse_marche.
+- Max 5 encheres simultanees (controle client + verif /api/marketplace/mine)
+- Prix de depart calibre sur la mediane ponderee, jamais sous le min du marche
+- Durtee d'enchere configurable (voir DURATION_MIN)
+DRY_RUN (defaut) : propose les ventes sans rien lister."""
+import random
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+
+from wiki_api import (ALLOW_WRITES, DRY_RUN, USER_ID, api_get, api_post,
+                      connect_db, estimate_card, log, now_iso, parse_iso, make_session)
+
+MAX_CONCURRENT = 5
+SELL_THRESHOLD = 100        # wb : pas de vente en dessous
+MIN_CONFIDENCE = 0.4        # 0 a 1 : en dessous, on attend plus de donnees
+DURATION_MIN = 60
+STRATEGY = "optimal"        # quick=0.90, optimal=1.00, patient=1.15
+STRAT_FACTOR = {"quick": 0.90, "optimal": 1.00, "patient": 1.15}
+LOOP_EVERY = 4 * 60
+LOOP_JITTER = 60
+LISTING_READY = True
+VUS = set()
+
+
+DURATIONS_ALLOWED = (10, 30, 60, 180, 360, 720)
+
+def load_blacklist():
+    try:
+        return {l.strip() for l in open("blacklist.txt", encoding="utf-8-sig") if l.strip()}
+    except FileNotFoundError:
+        return set()
+
+
+def free_slots(db, session):
+    mine = api_get(session, "/api/marketplace/mine")
+    if not mine:
+        return 0
+    selling = mine.get("selling")
+    n_selling = len(selling) if isinstance(selling, list) else mine.get("sellingCount", 0)
+    server = mine.get("maxConcurrentAuctions", MAX_CONCURRENT) - n_selling
+    ours = db.execute("SELECT COUNT(*) FROM listings WHERE status='active'").fetchone()[0]
+    return max(0, min(server, MAX_CONCURRENT - ours))
+
+
+def market_floor(db, rarity):
+    try:
+        row = db.execute("SELECT min_recent FROM market_state WHERE rarity=? AND is_shiny=0",
+                         (rarity,)).fetchone()
+        return row[0] if row and row[0] else None
+    except Exception:
+        return None
+
+
+def best_ask(db, rarity):
+    row = db.execute("""SELECT MIN(base_amount) FROM auctions_seen
+        WHERE status='active' AND rarity=? AND base_amount IS NOT NULL""", (rarity,)).fetchone()
+    return row[0] if row and row[0] else None
+
+
+def pick_duration(db, rarity):
+    n = db.execute("SELECT COUNT(*) FROM auctions_seen WHERE status='active' AND rarity=?",
+                   (rarity,)).fetchone()[0]
+    if n > 40:
+        return 30
+    if n > 15:
+        return 60
+    if n > 5:
+        return 180
+    return 360
+
+
+def rarity_liq(db, rarity):
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
+    row = db.execute("SELECT COUNT(*) FROM sales_cache WHERE rarity=? AND settled_at>=?",
+                     (rarity, cutoff)).fetchone()
+    return min(1.0, row[0] / 10.0)
+
+
+def compute_base_price(db, est, rarity):
+    est_v = est["estimate"] * STRAT_FACTOR.get(STRATEGY, 1.0)
+    floor = market_floor(db, rarity)
+    ask = best_ask(db, rarity)
+    price = est_v
+    if ask:
+        price = min(price, ask * 0.95)
+    if floor:
+        price = max(price, floor)
+    price = max(price, est_v * 0.85)
+    return round(max(1, price))
+
+
+def candidates(db, session, blacklist):
+    d = api_get(session, "/api/my-collection", params={"page": 0, "stats": 0, "sort": "rarity"})
+    if not d:
+        return []
+    words = [b.lower() for b in blacklist if len(b) >= 3]
+    out = []
+    for item in d.get("collection", []):
+        card = item.get("card", {})
+        if card.get("id") in blacklist:
+            continue
+        t = (card.get("wikipedia_title") or card.get("title") or "").lower()
+        if t and any(w in t for w in words):
+            continue
+        out.append(card)
+    return out
+
+
+def sales_tick(db, session):
+    blacklist = load_blacklist()
+    cards = candidates(db, session, blacklist)
+    mine = api_get(session, "/api/marketplace/mine")
+    selling = mine.get("selling") if isinstance(mine, dict) else None
+    busy = set()
+    if isinstance(selling, list):
+        for s in selling:
+            busy.add(s.get("card_id") or (s.get("card") or {}).get("id"))
+    busy.discard(None)
+    if busy:
+        log("sales_tick", note="deja en vente, exclus : " + str(len(busy)))
+        cards = [c for c in cards if c.get("id") not in busy]
+    scored = []
+    for c in cards:
+        if not c.get("id"):
+            continue
+        e = estimate_card(db, c["id"], c.get("rarity", "C"))
+        if e["estimate"] < SELL_THRESHOLD or e["confidence"] < MIN_CONFIDENCE:
+            continue
+        liq = rarity_liq(db, c.get("rarity", "C"))
+        scored.append((e["estimate"] * (0.25 + 0.75 * liq), e, c))
+    scored.sort(key=lambda t: t[0], reverse=True)
+    if not scored:
+        log("sales_tick", note="aucun candidat au seuil")
+        return
+
+    for s, est, card in scored:
+        rarity = card.get("rarity", "C")
+        price = compute_base_price(db, est, rarity)
+        duration = pick_duration(db, rarity)
+        dup = db.execute("SELECT 1 FROM proposals WHERE card_id=? AND status='pending'",
+                         (card["id"],)).fetchone()
+        if dup:
+            continue
+        db.execute("""INSERT INTO proposals(card_id, title, rarity, est, conf, base_price,
+            duration_min, score, proposed_at, status) VALUES(?,?,?,?,?,?,?,?,?,'pending')""",
+            (card["id"], card.get("wikipedia_title") or card.get("title"),
+             rarity, est["estimate"], est["confidence"], price, duration,
+             round(s, 1), now_iso()))
+        db.commit()
+        log("proposal_queued", card=card["id"][:8], rarity=rarity, est=est["estimate"],
+            base_price=price, duration=duration, score=round(s, 1))
+
+
+
+def monitor_listings(db, session):
+    """Nos encheres actives : si pas d'offre a mi-duree, un seul reprice de -5%."""
+    rows = db.execute("""SELECT auction_id, card_id, listed_at, base_price, duration_min,
+        repriced FROM listings WHERE status='active'""").fetchall()
+    for aid, card_id, listed_at, base, dur, repriced in rows:
+        d = api_get(session, "/api/marketplace", params={"page": 0, "sort": "ending_soon", "limit": 30})
+        auctions = {a.get("id"): a for a in (d or {}).get("auctions", [])}
+        a = auctions.get(aid)
+        if a is None:
+            continue
+        if a.get("status") == "settled":
+            db.execute("UPDATE listings SET status='settled', final_price=? WHERE auction_id=?",
+                       (a.get("final_price"), aid))
+            db.commit()
+            log("sale_settled", card=card_id[:8], est=base, final=a.get("final_price"))
+            continue
+        end = parse_iso(a.get("end_at") or "")
+        start = parse_iso(a.get("created_at") or listed_at)
+        now = datetime.now(timezone.utc)
+        if end and start and not repriced and a.get("current_bid") is None:
+            if now >= start + (end - start) / 2:
+                log("reprice_due", auction=aid[:8], note="pas d'offre a mi-duree")
+                # POST /api/marketplace/{id}/reprice : payload a confirmer aussi
+
+
+def list_card(session, db, card_id: str, base_price: float, duration_min: int = DURATION_MIN):
+    if duration_min not in DURATIONS_ALLOWED:
+        duration_min = min(DURATIONS_ALLOWED, key=lambda d: abs(d - duration_min))
+    base = max(1, int(round(base_price)))
+    payload = {"card_id": card_id, "base_amount": base, "duration_minutes": duration_min}
+    res = api_post(session, "/api/marketplace", payload)
+    if res and not res.get("__error__") and not (res.get("id") or res.get("auction_id")):
+        log("listing_rejected", detail=str(res)[:160])
+        res = dict(res)
+        res["__error__"] = res.get("error") or "post_rejected"
+    if res and not res.get("__error__"):
+        db.execute(
+            "INSERT OR REPLACE INTO listings(auction_id, card_id, listed_at, base_price, duration_min, status) VALUES(?,?,?,?,?,?)",
+            ((res.get("id") or res.get("auction_id") or ""), card_id, now_iso(), base, duration_min, "active"))
+        db.commit()
+    return res
+
+
+def ensure_sales_tables(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS proposals(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT, title TEXT, rarity TEXT,
+        est REAL, conf REAL, base_price REAL, duration_min INTEGER, score REAL,
+        proposed_at TEXT, status TEXT)""")
+    db.commit()
+
+
+def list_proposals(db):
+    rows = db.execute("SELECT card_id, title, rarity, est, conf, base_price, duration_min, "
+                      "score FROM proposals WHERE status='pending' ORDER BY score DESC").fetchall()
+    print("propositions en attente :", len(rows))
+    for cid, title, rarity, est, conf, price, dur, score in rows:
+        print("{:<38} {:3} est={:<7} conf={:<5} base={:<6} dur={:<4} score={:<6} ok {}"
+              .format((title or "?")[:38], rarity, est, conf, price, dur, score, cid[:6]))
+    hist = db.execute("SELECT status, COUNT(*) FROM proposals GROUP BY status").fetchall()
+    print("historique :", ", ".join(s + "=" + str(n) for s, n in hist))
+
+
+def approve(db, session, prefix):
+    rows = db.execute("SELECT card_id, title, base_price, duration_min FROM proposals "
+                      "WHERE status='pending' AND card_id LIKE ? ORDER BY score DESC",
+                      (prefix + "%",)).fetchall()
+    if not rows:
+        print("aucune proposition en attente pour :", prefix)
+        return
+    slots = free_slots(db, session)
+    for cid, title, price, dur in rows:
+        if slots <= 0:
+            print("plus de slot libre : relance 'ok' apres une vente")
+            return
+        log("manual_listing", card=cid[:8], base_price=price, duration=dur)
+        res = list_card(session, db, cid, price, dur)
+        if res and not res.get("__error__"):
+            db.execute("UPDATE proposals SET status='listed' WHERE card_id=?", (cid,))
+            print("liste :", title, "| base", price, "wb |", dur, "min")
+            slots -= 1
+        elif res is None:
+            print("pas de reponse : proposition gardee, retente plus tard")
+            continue
+        else:
+            db.execute("UPDATE proposals SET status='error' WHERE card_id=?", (cid,))
+            print("rejet serveur :", title, "->", str(res)[:140])
+        db.commit()
+
+
+def reject(db, prefix):
+    cur = db.execute("UPDATE proposals SET status='refusee' "
+                     "WHERE status='pending' AND card_id LIKE ?", (prefix + "%",))
+    db.commit()
+    print("refusees :", cur.rowcount)
+
+
+def check_notifications(session):
+    res = api_get(session, "/api/notifications")
+    if not isinstance(res, dict):
+        return
+    items = None
+    for key in ("notifications", "items", "data", "results"):
+        if isinstance(res.get(key), list):
+            items = res[key]
+            break
+    if items is None:
+        if "shape" not in VUS:
+            VUS.add("shape")
+            log("notifications_shape", keys=",".join(sorted(res.keys())))
+        return
+    for n in items:
+        nid = str(n.get("id"))
+        if nid in VUS:
+            continue
+        if "keys" not in VUS:
+            VUS.add("keys")
+            log("notification_keys", keys=",".join(sorted(n.keys())),
+                exemple=str(n)[:200])
+        VUS.add(nid)
+        log("notification", id=nid[:10],
+            type=str(n.get("type") or n.get("kind") or "?"),
+            msg=str(n.get("message") or n.get("title") or "")[:80])
+
+
+def main():
+    db = connect_db()
+    ensure_sales_tables(db)
+    if len(sys.argv) > 1:
+        cmd = sys.argv[1]
+        if cmd == "liste":
+            list_proposals(db)
+        elif cmd == "ok" and len(sys.argv) > 2:
+            approve(db, make_session(), sys.argv[2])
+        elif cmd == "non" and len(sys.argv) > 2:
+            reject(db, sys.argv[2])
+        else:
+            print("usage : python ventes_auto.py [liste | ok <prefixe> | non <prefixe>]")
+        return
+    session = make_session()
+    print("=== Ventes auto - mode propositions : rien n est liste sans ton ok ===")
+    bal = api_get(session, "/api/wikibidous")
+    if bal is None:
+        print("!! Session expiree : refais un cookie frais dans .env")
+        return
+    log("session_ok", balance=bal.get("balance"))
+    try:
+        while True:
+            sales_tick(db, session)
+            monitor_listings(db, session)
+            check_notifications(session)
+            time.sleep(LOOP_EVERY + random.uniform(-LOOP_JITTER, LOOP_JITTER))
+    except KeyboardInterrupt:
+        log("stopped")
+
+
+if __name__ == "__main__":
+    main()

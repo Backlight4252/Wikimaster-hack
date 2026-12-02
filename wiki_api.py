@@ -1,0 +1,360 @@
+import json
+import base64
+import random
+import sqlite3
+import statistics
+import time
+from datetime import datetime, timezone, timedelta
+
+import requests
+
+BASE_URL = "https://www.wiki-masters.com"
+CF_BYPASS_BASE = "http://localhost:8000"
+CF_BYPASS_HOSTNAME = "wiki-masters.com"
+COOKIE_NAME = "sb-cyrxjeppjqsxxjayfrur-auth-token"
+ENV_FILE = ".env"
+DB_FILE = "bot.db"
+LOG_FILE = "log.jsonl"
+
+# --- Parametres de pricing (ajustables) ---
+HALF_LIFE_DAYS = 14          # une vente de 14 jours pese 2x moins qu'une d'hier
+FRESH_DAYS = 30              # fenetre pour les stats du marche
+CONF_N_MAX = 5               # nb de ventes pour une confiance maximale
+RARITY_FLOOR = {"C": 5, "PC": 10, "R": 20, "SR": 30, "UR": 50, "L": 200}
+ASK_DISCOUNT = 0.5
+
+
+def load_env():
+    env = {}
+    try:
+        for line in open(ENV_FILE, encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip().strip('"')
+    except FileNotFoundError:
+        pass
+    return env
+
+
+ENV = load_env()
+AUTH_TOKEN = ENV.get("WIKI_AUTH_TOKEN", "")
+DRY_RUN = ENV.get("WIKI_DRY_RUN", "1") == "1"
+ALLOW_WRITES = (not DRY_RUN) and ENV.get("WIKI_ALLOW_WRITES", "0") == "1"
+
+
+def extract_access_token(raw: str) -> str:
+    if not raw:
+        return ""
+    payload = raw.split("base64-", 1)[-1]
+    payload += "=" * (-len(payload) % 4)
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload))
+        return data.get("access_token", "")
+    except Exception as e:
+        print(f"auth_decode_failed {e}")
+        return ""
+
+
+def extract_user_id(raw: str) -> str:
+    if not raw:
+        return ""
+    payload = raw.split("base64-", 1)[-1]
+    payload += "=" * (-len(payload) % 4)
+    try:
+        return json.loads(base64.urlsafe_b64decode(payload)).get("user", {}).get("id", "")
+    except Exception:
+        return ""
+
+
+ACCESS_TOKEN = extract_access_token(AUTH_TOKEN)
+USER_ID = extract_user_id(AUTH_TOKEN)
+
+
+def make_session():
+    s = requests.Session()
+    s.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        "Accept": "application/json",
+        "Origin": BASE_URL,
+        "Referer": BASE_URL + "/",
+        "Authorization": f"Bearer {ACCESS_TOKEN}",
+    })
+    if AUTH_TOKEN:
+        s.cookies.set(COOKIE_NAME, AUTH_TOKEN, domain="www.wiki-masters.com", path="/")
+    return s
+
+
+def log(event: str, **data):
+    entry = {"ts": datetime.now(timezone.utc).isoformat(), "event": event, **data}
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    print(f"[{entry['ts'][11:19]}] {event} " + " ".join(f"{k}={v}" for k, v in data.items()))
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def parse_iso(s):
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def connect_db():
+    db = sqlite3.connect(DB_FILE, timeout=30)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS auctions_seen(
+        auction_id TEXT PRIMARY KEY,
+        card_id TEXT, seller_id TEXT, rarity TEXT, is_shiny INTEGER,
+        base_amount REAL, last_bid REAL, duration_min REAL,
+        first_seen TEXT, last_seen TEXT, end_at TEXT,
+        status TEXT, final_price REAL, settled_at TEXT);
+    CREATE TABLE IF NOT EXISTS sales_cache(
+        sale_id TEXT PRIMARY KEY,
+        card_id TEXT, final_price REAL, settled_at TEXT,
+        rarity TEXT, is_shiny INTEGER DEFAULT 0, fetched_at TEXT);
+    CREATE TABLE IF NOT EXISTS estimates(
+        card_id TEXT, computed_at TEXT, estimate REAL,
+        source TEXT, confidence REAL,
+        PRIMARY KEY (card_id, computed_at));
+    CREATE TABLE IF NOT EXISTS market_state(
+        rarity TEXT, is_shiny INTEGER, updated_at TEXT,
+        median REAL, p25 REAL, p75 REAL, min_recent REAL, max_recent REAL,
+        n INTEGER, confidence REAL,
+        PRIMARY KEY (rarity, is_shiny));
+    CREATE TABLE IF NOT EXISTS listings(
+        auction_id TEXT PRIMARY KEY,
+        card_id TEXT, listed_at TEXT, base_price REAL, est_price REAL,
+        duration_min REAL, strategy TEXT, status TEXT,
+        final_price REAL, repriced INTEGER DEFAULT 0);
+    """)
+    _cols = {r[1] for r in db.execute("PRAGMA table_info(sales_cache)")}
+    if "is_shiny" not in _cols:
+        db.execute("ALTER TABLE sales_cache ADD COLUMN is_shiny INTEGER NOT NULL DEFAULT 0")
+        db.commit()
+    _req = {
+        "auction_id": "TEXT", "card_id": "TEXT", "seller_id": "TEXT", "rarity": "TEXT",
+        "is_shiny": "INTEGER", "base_amount": "REAL", "last_bid": "REAL",
+        "duration_min": "REAL", "first_seen": "TEXT", "last_seen": "TEXT",
+        "end_at": "TEXT", "status": "TEXT", "final_price": "REAL", "settled_at": "TEXT",
+    }
+    _have = {r[1] for r in db.execute("PRAGMA table_info(auctions_seen)")}
+    for _c, _t in _req.items():
+        if _c not in _have:
+            db.execute(f"ALTER TABLE auctions_seen ADD COLUMN {_c} {_t}")
+            db.commit()
+    db.commit()
+    return db
+
+
+# --------------------------------------------------------------------------
+# API
+# --------------------------------------------------------------------------
+
+def human_sleep(a=1.5, b=4.0):
+    time.sleep(random.uniform(a, b))
+
+
+def api_get(session, path, params=None):
+    human_sleep()
+    try:
+        r = session.get(BASE_URL + path, params=params, timeout=20)
+    except requests.RequestException as e:
+        log("http_error", path=path, error=str(e)[:120])
+        return None
+    if r.status_code == 429:
+        wait = int(r.headers.get("Retry-After", "60"))
+        log("rate_limited", path=path, wait=wait)
+        time.sleep(wait)
+        return api_get(session, path, params)
+    if r.status_code == 401:
+        log("session_failed", status=401)
+        return None
+    if r.status_code != 200:
+        log("http_unexpected", path=path, status=r.status_code)
+        return None
+    try:
+        return r.json()
+    except Exception:
+        return None
+
+
+def api_post(session, path, payload=None, use_bypass=False):
+    """Ecriture. Bloquee sauf si WIKI_DRY_RUN=0 ET WIKI_ALLOW_WRITES=1.
+    Un POST dont le resultat est incertain n'est JAMAIS rejoue."""
+    if not ALLOW_WRITES:
+        log("dry_run_blocked_write", path=path)
+        return None
+    human_sleep(2.0, 6.0)
+    try:
+        r = session.post(BASE_URL + path, json=payload, timeout=20)
+    except requests.RequestException as e:
+        log("post_error", path=path, error=str(e)[:120])
+        return {"__error__": str(e)[:120], "__sent__": True}  # envoye mais resultat inconnu
+    if r.status_code == 401:
+        log("session_failed", status=401)
+        return None
+    if r.status_code == 429:
+        time.sleep(int(r.headers.get("Retry-After", "60")))
+        return {"__error__": "rate_limited", "__sent__": False}
+    log("post_done", path=path, status=r.status_code)
+    try:
+        return r.json()
+    except Exception:
+        return {}
+
+
+# --------------------------------------------------------------------------
+# Pricing
+# --------------------------------------------------------------------------
+
+def _weight(age_days: float) -> float:
+    return 0.5 ** (max(age_days, 0) / HALF_LIFE_DAYS)
+
+
+def weighted_median(pairs):
+    """pairs = [(prix, poids)] -> mediane ponderee."""
+    if not pairs:
+        return None
+    pairs = sorted(pairs)
+    total = sum(w for _, w in pairs)
+    if total <= 0:
+        return None
+    cum = 0.0
+    for price, w in pairs:
+        cum += w
+        if cum >= total / 2:
+            return price
+    return pairs[-1][0]
+
+
+def confidence_score(n: int, last_sale_age_days) -> float:
+    if n <= 0:
+        return 0.05
+    c_n = min(n, CONF_N_MAX) / CONF_N_MAX
+    if last_sale_age_days is None:
+        return 0.2
+    c_fresh = 0.5 ** (max(last_sale_age_days, 0) / 14)
+    return round(min(1.0, c_n * (0.4 + 0.6 * c_fresh)), 2)
+
+
+def _hedonic_estimate(db, card_id, rarity):
+    """Estimation par modele hedonique entraine (hedonic_model). None si inutilisable."""
+    import json
+    import math
+    row = db.execute("SELECT value FROM hedonic_model WHERE key='model'").fetchone()
+    if not row:
+        return None
+    m = json.loads(row[0])
+    if m.get("n", 0) < 25 or m.get("r2", 0) < 0.2:
+        return None
+    feats = db.execute(
+        "SELECT pageviews, q_score FROM collection_analytics WHERE card_id=?",
+        (card_id,)).fetchone()
+    if not feats:
+        feats = db.execute(
+            "SELECT pageviews, q_score FROM auctions_seen WHERE card_id=? AND pageviews IS NOT NULL",
+            (card_id,)).fetchone()
+    if not feats or not feats[0] and not feats[1]:
+        return None
+    x = [1.0] + [1.0 if rarity == r else 0.0 for r in ("C", "PC", "R", "SR")]         + [math.log1p(max(0, feats[0] or 0)), (feats[1] or 0) / 10.0]
+    est = math.exp(min(sum(a * b for a, b in zip(x, m["coef"])), 8.0))
+    if rarity in ("UR", "L"):
+        return None
+    conf = 0.35 if m.get("n", 0) >= 40 else 0.2
+    return {"estimate": round(est, 1), "source": "hedonic(n=" + str(m["n"]) + ")",
+            "confidence": conf}
+
+
+def estimate_card(db, card_id: str, rarity: str, is_shiny: bool = False) -> dict:
+    """Cascade : ventes recentes de la carte -> etat du marche -> plancher."""
+    now = datetime.now(timezone.utc)
+
+    # Niveau 1 : ventes de CETTE carte (base locale, alimentee par analyse_marche)
+    rows = db.execute(
+        "SELECT final_price, settled_at FROM sales_cache WHERE card_id=? ORDER BY settled_at DESC",
+        (card_id,)).fetchall()
+    if not rows and is_shiny:
+        # pas de donnee shiny : on retombe sur les ventes non shiny
+        rows = db.execute(
+            "SELECT final_price, settled_at FROM sales_cache WHERE card_id=?", (card_id,)).fetchall()
+    if rows:
+        pairs = []
+        for price, settled in rows:
+            dt = parse_iso(settled or "")
+            age = (now - dt).days if dt else HALF_LIFE_DAYS
+            pairs.append((price, _weight(age)))
+        if len(pairs) >= 5:
+            ps = sorted(p for p, _ in pairs)
+            q1 = ps[len(ps) // 4]
+            q3 = ps[(3 * len(ps)) // 4]
+            iqr = q3 - q1
+            lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+            kept = [(p, w) for p, w in pairs if lo <= p <= hi]
+            if kept:
+                pairs = kept
+        med = weighted_median(pairs)
+        newest = parse_iso(rows[0][1] or "")
+        age_newest = (now - newest).days if newest else None
+        # tendance : les 2 ventes plus recentes vs les 2 plus anciennes
+        trend = 1.0
+        if len(rows) >= 4:
+            recent = statistics.mean(p for p, _ in pairs[:2])
+            old = statistics.mean(p for p, _ in pairs[-2:])
+            if old > 0:
+                trend = max(0.85, min(1.20, recent / old))
+        return {"estimate": round(med * trend, 1), "source": f"card_sales(n={len(pairs)}/{len(rows)})",
+                "confidence": confidence_score(len(rows), age_newest)}
+
+    # Niveau 2 : etat du marche par (rarete, shiny)
+    for shiny in (int(is_shiny), 0):
+        row = db.execute(
+            "SELECT median, n, updated_at FROM market_state WHERE rarity=? AND is_shiny=?",
+            (rarity, shiny)).fetchone()
+        if row and row[0]:
+            age = (now - (parse_iso(row[2]) or now)).days
+            return {"estimate": round(row[0] * ASK_DISCOUNT, 1),
+                    "source": f"market({rarity},shiny={shiny},n={row[1]})",
+                    "confidence": round(min(row[1], CONF_N_MAX) / CONF_N_MAX * (0.5 if age > 7 else 1.0), 2)}
+
+    # Niveau 2.5 : modele hedonique (entraine sur les ventes reelles)
+    h = _hedonic_estimate(db, card_id, rarity)
+    if h:
+        return h
+
+    # Niveau 3 : plancher
+    return {"estimate": RARITY_FLOOR.get(rarity, 5), "source": "floor", "confidence": 0.1}
+
+
+def compute_market_state(db):
+    """Agregue sales_cache par (rarete, shiny) sur les 30 derniers jours."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=FRESH_DAYS)).isoformat()
+    rows = db.execute(
+        "SELECT rarity, is_shiny, final_price, settled_at FROM sales_cache WHERE settled_at>=?",
+        (cutoff,)).fetchall()
+    groups = {}
+    for rarity, shiny, price, settled in rows:
+        groups.setdefault((rarity or "?", shiny or 0), []).append((price, settled))
+    for (rarity, shiny), sales in groups.items():
+        prices = sorted(p for p, _ in sales)
+        pairs = []
+        now = datetime.now(timezone.utc)
+        for p, s in sales:
+            dt = parse_iso(s or "")
+            pairs.append((p, _weight((now - dt).days if dt else HALF_LIFE_DAYS)))
+        n = len(prices)
+        med = weighted_median(pairs)
+        p25 = prices[max(0, int(0.25 * (n - 1)))]
+        p75 = prices[min(n - 1, int(0.75 * (n - 1)))]
+        newest = max(parse_iso(s or "") or now for _, s in sales)
+        conf = confidence_score(n, (now - newest).days)
+        db.execute("""INSERT OR REPLACE INTO market_state
+            (rarity, is_shiny, updated_at, median, p25, p75, min_recent, max_recent, n, confidence)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (rarity, shiny, now_iso(), med, p25, p75, prices[0], prices[-1], n, conf))
+    db.commit()

@@ -1,0 +1,332 @@
+import math
+import random
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+
+from wiki_api import (api_get, compute_market_state, connect_db, estimate_card,
+                      log, make_session, now_iso, parse_iso)
+
+SELL_THRESHOLD = 100.0
+MIN_CONFIDENCE = 0.4
+SCAN_PAGES = 6
+COLLECTION_LIMIT = 50
+LOOP_MIN, LOOP_MAX = 180, 300
+
+RARITY_PTS = {"C": 0.2, "PC": 0.4, "R": 0.6, "SR": 0.8, "UR": 0.9, "L": 1.0}
+
+
+def ensure_tables(db):
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS collection_analytics(
+        card_id TEXT PRIMARY KEY, title TEXT, rarity TEXT, is_shiny INTEGER,
+        atk INTEGER, def INTEGER, q_score REAL, pageviews INTEGER, category TEXT,
+        copies INTEGER, first_seen TEXT, last_seen TEXT,
+        est_first REAL, est_now REAL, conf REAL, source TEXT,
+        potential REAL, recommendation TEXT, reason TEXT, updated_at TEXT);
+    CREATE TABLE IF NOT EXISTS market_state_history(
+        snapshot_date TEXT, rarity TEXT, is_shiny INTEGER, median REAL, n INTEGER,
+        PRIMARY KEY(snapshot_date, rarity, is_shiny));
+    CREATE TABLE IF NOT EXISTS collection_value_history(
+        snapshot_date TEXT PRIMARY KEY, total REAL, n_cards INTEGER);
+    CREATE TABLE IF NOT EXISTS pageviews_history(
+        jour TEXT, card_id TEXT, pageviews INTEGER,
+        PRIMARY KEY(jour, card_id));
+    """)
+    cols = [c[1] for c in db.execute("PRAGMA table_info(auctions_seen)")]
+    for col in ("pageviews", "q_score"):
+        if col not in cols:
+            db.execute("ALTER TABLE auctions_seen ADD COLUMN " + col)
+    db.commit()
+
+
+# ---------------------------------------------------------------- marche
+
+def upsert_auction(db, a):
+    dur = None
+    t0, t1 = parse_iso(a.get("created_at") or ""), parse_iso(a.get("end_at") or "")
+    if t0 and t1:
+        dur = (t1 - t0).total_seconds() / 60.0
+    card = a.get("card") or {}
+    db.execute("""INSERT OR REPLACE INTO auctions_seen(auction_id, card_id, seller_id, rarity, is_shiny,
+        base_amount, last_bid, duration_min, first_seen, last_seen, end_at, status, final_price, settled_at,
+        pageviews, q_score)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (a.get("id"), a.get("card_id"), a.get("seller_id"),
+         a.get("snapshot_rarity") or a.get("rarity"), int(bool(a.get("is_shiny"))),
+         a.get("base_amount"), a.get("current_bid"), dur,
+         now_iso(), now_iso(), a.get("end_at"), a.get("status"),
+         a.get("final_price"), a.get("settled_at"),
+         card.get("pageviews"), card.get("q_score")))
+    db.commit()
+
+
+
+def settle_if_done(db, a):
+    price = a.get("final_price")
+    if not price or not a.get("settled_at"):
+        return
+    db.execute("""INSERT OR IGNORE INTO sales_cache(sale_id, card_id, final_price, settled_at,
+        rarity, is_shiny, fetched_at) VALUES(?,?,?,?,?,?,?)""",
+        (a.get("id"), a.get("card_id"), price, a.get("settled_at"),
+         a.get("snapshot_rarity") or a.get("rarity"), int(bool(a.get("is_shiny"))), now_iso()))
+    db.commit()
+
+
+def market_scan(db, session):
+    seen = 0
+    for page in range(1, SCAN_PAGES + 1):
+        res = api_get(session, "/api/marketplace", {"page": page, "limit": 50, "sort": "recent"})
+        if not res:
+            break
+        for a in res.get("auctions") or []:
+            upsert_auction(db, a)
+            settle_if_done(db, a)
+            seen += 1
+        if not res.get("hasMore"):
+            break
+        time.sleep(random.uniform(1.0, 2.0))
+    log("market_scan", listings=seen)
+
+
+def ending_scan(db, session):
+    pages = 0
+    for page in range(1, 3):
+        res = api_get(session, "/api/marketplace",
+                      {"page": page, "limit": 50, "sort": "ending_soon"})
+        if not res:
+            log("ending_scan", note="sort ending_soon indisponible")
+            return
+        for a in res.get("auctions") or []:
+            upsert_auction(db, a)
+            settle_if_done(db, a)
+            pages += 1
+        if not res.get("hasMore"):
+            break
+        time.sleep(random.uniform(1.0, 2.0))
+    log("ending_scan", listings=pages)
+
+
+def snapshot_market_state(db):
+    today = datetime.now(timezone.utc).date().isoformat()
+    for rarity, shiny, med, n in db.execute(
+            "SELECT rarity, is_shiny, median, n FROM market_state").fetchall():
+        db.execute("INSERT OR REPLACE INTO market_state_history(snapshot_date, rarity, is_shiny, median, n) "
+                   "VALUES(?,?,?,?,?)", (today, rarity, shiny, med, n))
+    db.commit()
+
+
+# ------------------------------------------------------------- collection
+
+def get_balance(session):
+    res = api_get(session, "/api/wikibidous")
+    if isinstance(res, dict):
+        for k in ("balance", "wikibidous", "amount", "value"):
+            if isinstance(res.get(k), (int, float)):
+                return res[k]
+    return None
+
+
+def fetch_collection(session):
+    cards, page = [], 0
+    while True:
+        res = api_get(session, "/api/my-collection", {"sort": "rarity", "page": page, "stats": 0})
+        if not res:
+            break
+        items = res if isinstance(res, list) else None
+        if items is None:
+            for key in ("cards", "items", "results", "collection", "data"):
+                if isinstance(res.get(key), list):
+                    items = res[key]
+                    break
+        if not items:
+            keys = ",".join(sorted(res.keys())) if isinstance(res, dict) else type(res).__name__
+            log("collection_shape_unexpected", keys=keys)
+            break
+        cards.extend(items)
+        page += 1
+        if len(items) < COLLECTION_LIMIT:
+            break
+        time.sleep(random.uniform(1.0, 2.0))
+    return cards
+
+
+def rarity_liquidity(db, rarity, shiny):
+    row = db.execute("SELECT n FROM market_state WHERE rarity=? AND is_shiny=?",
+                     (rarity, shiny)).fetchone()
+    if not row:
+        row = db.execute("SELECT n FROM market_state WHERE rarity=? AND is_shiny=0",
+                         (rarity,)).fetchone()
+    return min(1.0, (row[0] if row else 0) / 5.0)
+
+
+def rarity_trend(db, rarity, shiny):
+    now = datetime.now(timezone.utc)
+    recent = db.execute("SELECT median FROM market_state_history WHERE snapshot_date>=? "
+                        "AND rarity=? AND is_shiny=? ORDER BY snapshot_date DESC LIMIT 1",
+                        ((now - timedelta(days=3)).date().isoformat(), rarity, shiny)).fetchone()
+    old = db.execute("SELECT median FROM market_state_history WHERE snapshot_date<=? "
+                     "AND rarity=? AND is_shiny=? ORDER BY snapshot_date DESC LIMIT 1",
+                     ((now - timedelta(days=10)).date().isoformat(), rarity, shiny)).fetchone()
+    if not recent or not old or not old[0]:
+        return 0.5
+    return max(0.0, min(1.0, 0.5 + (recent[0] - old[0]) / (2 * old[0])))
+
+
+def potential_score(pv, q, rarity, shiny, liq, trend):
+    pv_score = min(1.0, math.log10(max(pv or 0, 0) + 1) / 4.0)
+    q_s = min(1.0, (q or 0) / 100.0)
+    r = min(1.0, RARITY_PTS.get(rarity, 0.3) + (0.1 if shiny else 0.0))
+    return round(100 * (0.30 * pv_score + 0.20 * q_s + 0.20 * r + 0.20 * liq + 0.10 * trend), 1)
+
+
+def decide(est, copies, potential, trend, liq):
+    if est is None:
+        return "hold", "no-data"
+    if est >= SELL_THRESHOLD and copies > 1:
+        return "sell", "duplicate"
+    if est >= SELL_THRESHOLD and potential >= 70 and trend >= 0.55:
+        return "hold", "strong-potential-rising"
+    if est >= SELL_THRESHOLD and potential < 40:
+        return "sell", "low-potential"
+    if est >= SELL_THRESHOLD:
+        return "hold", "watch-margin"
+    if est >= 0.8 * SELL_THRESHOLD and liq >= 0.5:
+        return "watch", "near-threshold-liquid"
+    return "hold", "below-threshold"
+
+
+def _flat_card(e):
+    if isinstance(e, dict) and isinstance(e.get("card"), dict) and "item_id" not in e:
+        e = {**e["card"], "card": e["card"], "item_id": e.get("id"),
+             "is_shiny": e.get("is_shiny"), "count": e.get("count"),
+             "obtained_at": e.get("obtained_at")}
+    return e
+
+
+def refresh_collection(db, session):
+    cards = fetch_collection(session)
+    if not cards:
+        return
+    by_id = {}
+    for c in cards:
+        c = _flat_card(c)
+        cid = c.get("id") or c.get("card_id")
+        if not cid:
+            continue
+        e = by_id.setdefault(cid, {"card": c, "copies": 0})
+        e["copies"] += 1
+        e["copies"] = max(e["copies"], c.get("count") or c.get("quantity") or 1)
+    total = 0.0
+    for cid, e in by_id.items():
+        c, copies = e["card"], e["copies"]
+        rarity, shiny = c.get("rarity", "C"), int(bool(c.get("is_shiny")))
+        est = estimate_card(db, cid, rarity, bool(shiny))
+        liq = rarity_liquidity(db, rarity, shiny)
+        trend = rarity_trend(db, rarity, shiny)
+        pot = potential_score(c.get("pageviews"), c.get("q_score"), rarity, shiny, liq, trend)
+        rec, reason = decide(est["estimate"], copies, pot, trend, liq)
+        row = db.execute("SELECT first_seen, est_first FROM collection_analytics WHERE card_id=?",
+                         (cid,)).fetchone()
+        first_seen = row[0] if row else now_iso()
+        est_first = row[1] if row and row[1] is not None else est["estimate"]
+        db.execute("INSERT OR REPLACE INTO pageviews_history(jour, card_id, pageviews) "
+                   "VALUES(?,?,?)", (datetime.now(timezone.utc).date().isoformat(),
+                                     cid, c.get("pageviews") or 0))
+        total += (est["estimate"] or 0) * copies
+        db.execute("""INSERT OR REPLACE INTO collection_analytics(card_id, title, rarity, is_shiny,
+            atk, def, q_score, pageviews, category, copies, first_seen, last_seen,
+            est_first, est_now, conf, source, potential, recommendation, reason, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (cid, c.get("wikipedia_title") or c.get("title"), rarity, shiny, c.get("atk"),
+             c.get("def"), c.get("q_score"), c.get("pageviews"), c.get("category"), copies,
+             first_seen, now_iso(), est_first, est["estimate"], est["confidence"],
+             est["source"], pot, rec, reason, now_iso()))
+    db.commit()
+    db.execute("INSERT OR REPLACE INTO collection_value_history(snapshot_date, total, n_cards) "
+               "VALUES(?,?,?)", (datetime.now(timezone.utc).date().isoformat(),
+                                 round(total, 1), len(by_id)))
+    db.commit()
+    log("collection_refresh", cards=len(by_id), total_value=round(total, 1))
+
+
+# ---------------------------------------------------------------- rapports
+
+def report(db):
+    print("=== Portefeuille ===")
+    for rec, n, val in db.execute("SELECT recommendation, COUNT(*), SUM(est_now*copies) "
+                                  "FROM collection_analytics GROUP BY recommendation").fetchall():
+        print(f"{rec:<8} n={n:<4} valeur={round(val or 0, 1)} wb")
+    total = db.execute("SELECT SUM(est_now*copies) FROM collection_analytics").fetchone()[0] or 0
+    print(f"Valeur totale estimee : {round(total, 1)} wb")
+    print("\n--- Top 10 valeur ---")
+    for t, r, s, est, pot, rec in db.execute(
+            "SELECT title, rarity, is_shiny, est_now, potential, recommendation "
+            "FROM collection_analytics ORDER BY est_now*copies DESC LIMIT 10"):
+        print(f"{(t or '?')[:40]:<42} {r}{'*' if s else ' '} est={est} pot={pot} {rec}")
+    print("\n--- Stock mort (estimation faible, potentiel < 40) ---")
+    for t, r, est in db.execute(
+            "SELECT title, rarity, est_now FROM collection_analytics "
+            "WHERE potential < 40 ORDER BY est_now ASC LIMIT 10"):
+        print(f"{(t or '?')[:40]:<42} {r} est={est}")
+    print("\n--- A surveiller (proches du seuil) ---")
+    for t, r, est, pot in db.execute(
+            "SELECT title, rarity, est_now, potential FROM collection_analytics "
+            "WHERE recommendation='watch' ORDER BY est_now DESC LIMIT 10"):
+        print(f"{(t or '?')[:40]:<42} {r} est={est} pot={pot}")
+    print("\n--- Valeur du portefeuille (14 derniers jours) ---")
+    for d, tot, n in db.execute("SELECT snapshot_date, total, n_cards FROM "
+                                "collection_value_history ORDER BY snapshot_date DESC LIMIT 14"):
+        print(f"{d}  {tot} wb  ({n} cartes)")
+
+
+def card_detail(db, prefix):
+    row = db.execute("SELECT * FROM collection_analytics WHERE card_id LIKE ?",
+                     (prefix + "%",)).fetchone()
+    if not row:
+        print("Carte introuvable :", prefix)
+        return
+    cols = [d[0] for d in db.execute("SELECT * FROM collection_analytics LIMIT 1").description]
+    for k, v in zip(cols, row):
+        print(f"{k:<16} {v}")
+
+
+def main():
+    if len(sys.argv) > 1:
+        db = connect_db()
+        ensure_tables(db)
+        if sys.argv[1] == "report":
+            report(db)
+        elif sys.argv[1] == "card" and len(sys.argv) > 2:
+            card_detail(db, sys.argv[2])
+        elif sys.argv[1] == "watchlist":
+            for t, r, est, pot, reason in db.execute(
+                    "SELECT title, rarity, est_now, potential, reason FROM collection_analytics "
+                    "WHERE recommendation IN ('watch','sell') ORDER BY est_now DESC"):
+                print(f"{(t or '?')[:40]:<42} {r} est={est} pot={pot} {rec_reason(reason)}")
+        return
+
+    db = connect_db()
+    ensure_tables(db)
+    session = make_session()
+    print("=== Analyse collection + marche (lecture seule) ===")
+    while True:
+        balance = get_balance(session)
+        if balance is None:
+            log("session_expired")
+            break
+        log("session_ok", balance=balance)
+        market_scan(db, session)
+        ending_scan(db, session)
+        compute_market_state(db)
+        snapshot_market_state(db)
+        refresh_collection(db, session)
+        time.sleep(random.uniform(LOOP_MIN, LOOP_MAX))
+
+
+def rec_reason(reason):
+    return reason
+
+
+if __name__ == "__main__":
+    main()
