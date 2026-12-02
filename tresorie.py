@@ -21,16 +21,21 @@ def tick(session):
     solde = transferts.solde_wb(session)
     if solde is None:
         log("session_ko", note="solde indisponible (session expiree ?)")
-        return
+        return None
     ex = max(0, int(solde) - RESERVE)
     if ex <= 0:
         log("ok", solde=solde, reserve=RESERVE)
-        return
+        return session
     log("drain", solde=solde, excedent=ex, dest=transferts.CIBLE)
     if not ALLOW_WRITES:
         log("bloque", note="WIKI_ALLOW_WRITES=0 : aucun envoi")
-        return
+        return session
     transferts.simule_ou_envoie(session, [], ex, True)
+    apres = transferts.solde_wb(session)
+    if apres is not None and int(apres) > RESERVE:
+        log("drain_sans_effet", avant=solde, apres=apres,
+            note="echange en attente d acceptance sur le compte cible ?")
+    return session
 
 
 def main():
@@ -42,9 +47,17 @@ def main():
     print("=== Tresorie : reserve " + str(RESERVE) + " wb, excedent vers " + transferts.CIBLE + " ===")
     log("start", reserve=RESERVE, dest=transferts.CIBLE, writes="ON" if ALLOW_WRITES else "OFF")
     try:
+        ko_consecutifs = 0
         while True:
             try:
-                tick(session)
+                ns = tick(session)
+                if ns is None:
+                    ko_consecutifs += 1
+                    if ko_consecutifs <= 2 or ko_consecutifs % 30 == 0:
+                        log("session_recree", note="nouvelle session apres solde indisponible")
+                    session = make_session()
+                else:
+                    ko_consecutifs = 0
             except Exception as e:
                 log("erreur", detail=str(e)[:140])
             time.sleep(LOOP_EVERY + random.uniform(-120, 120))

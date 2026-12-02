@@ -108,6 +108,7 @@ def main():
         lancer_chaine()
         procs = {s: lancer_robot(s) for s in ROBOTS}
         echecs = {s: 0 for s in ROBOTS}
+        relance_lente = {}
         garder_eveille()
         derniere = time.time()
         while True:
@@ -137,7 +138,13 @@ def main():
                     log(s + " arrete, relance (tentative " + str(echecs[s]) + ")")
                     procs[s] = lancer_robot(s)
                 elif echecs[s] == MAX_CRASH:
-                    log(s + " : 3 crashes, abandonne (voir " + s.replace(".py", ".log") + ")")
+                    log(s + " : " + str(MAX_CRASH) + " crashes, relance lente toutes les 10 min (voir "
+                        + s.replace(".py", ".log") + ")")
+                    relance_lente[s] = time.time() + 600
+                if s in relance_lente and time.time() >= relance_lente[s]:
+                    relance_lente[s] = time.time() + 600
+                    log(s + " relance lente")
+                    procs[s] = lancer_robot(s)
     except KeyboardInterrupt:
         for s, p in procs.items():
             if s == "panneau.py":
