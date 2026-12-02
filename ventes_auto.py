@@ -191,6 +191,9 @@ def sales_tick(db, session):
             if res and not res.get("__error__"):
                 db.execute("UPDATE proposals SET status='listed' WHERE id=?", (pid,))
                 slots -= 1
+            elif res is None:
+                log("listing_skip", card=cid[:8], note="pas de reponse, proposition gardee en file")
+                continue
             else:
                 db.execute("UPDATE proposals SET status='error' WHERE id=?", (pid,))
             db.commit()
@@ -233,8 +236,10 @@ def sales_tick(db, session):
                          (card["id"],)).fetchone()
         dup2 = db.execute("SELECT 1 FROM listings WHERE card_id=? AND status='active'",
                           (card["id"],)).fetchone()
-        dup_err = db.execute("SELECT 1 FROM proposals WHERE card_id=? AND status='error'",
-                             (card["id"],)).fetchone()
+        dup_err = db.execute("SELECT 1 FROM proposals WHERE card_id=? AND status='error' "
+                             "AND proposed_at>=?",
+                             (card["id"], (datetime.now(timezone.utc) -
+                                           timedelta(hours=6)).isoformat())).fetchone()
         if dup or dup2 or (AUTO_LISTE and dup_err):
             continue
         db.execute("""INSERT INTO proposals(card_id, title, rarity, est, conf, base_price,
@@ -268,32 +273,47 @@ def monitor_listings(db, session):
             log("auction_get_shape", keys=",".join(sorted(d.keys())), exemple=str(d)[:200])
         a = d.get("auction") if isinstance(d, dict) and isinstance(d.get("auction"), dict) else \
             (d if isinstance(d, dict) else None)
-        if a is None or "status" not in a:
-            debut = parse_iso(listed_at or "")
-            if debut and debut.tzinfo is None:
-                debut = debut.replace(tzinfo=timezone.utc)
-            age_min = ((datetime.now(timezone.utc) - debut).total_seconds() / 60
-                       if debut and debut.tzinfo else None)
-            fini = False
-            if age_min is not None:
-                if mine is not None:
-                    fini = (age_min > 2 and aid not in selling) or age_min > (dur or 0) + 10
+        st_a = a.get("status") if isinstance(a, dict) else None
+        debut = parse_iso(listed_at or "")
+        if debut and debut.tzinfo is None:
+            debut = debut.replace(tzinfo=timezone.utc)
+        age_min = ((datetime.now(timezone.utc) - debut).total_seconds() / 60
+                   if debut and debut.tzinfo else None)
+        fini = bool(st_a and st_a not in ("active", "settled", "settled_sold"))
+        if not fini and (a is None or "status" not in a) and age_min is not None:
+            if mine is not None:
+                fini = (age_min > 2 and aid not in selling) or age_min > (dur or 0) + 10
+            else:
+                fini = age_min > (dur or 0) + 60
+        if not fini and st_a == "active" and age_min is not None \
+                and age_min > (dur or 0) + 10 and mine is not None and aid not in selling:
+            fini = True
+        if fini:
+            final = a.get("final_price") if isinstance(a, dict) else None
+            vendu = final is not None or st_a in ("settled_sold", "sold")
+            db.execute("UPDATE listings SET status='settled', final_price=? WHERE auction_id=?",
+                       (final if vendu else None, aid))
+            db.execute("""UPDATE proposals SET status=?, final_price=?, sold_at=?
+                          WHERE card_id=? AND status IN ('listed','accepted')""",
+                       ("sold" if vendu else "expiree", final if vendu else None,
+                        now_iso() if vendu else None, card_id))
+            rrow = db.execute("SELECT rarity FROM proposals WHERE card_id=?",
+                              (card_id,)).fetchone()
+            if rrow and rrow[0]:
+                if vendu:
+                    db.execute("INSERT INTO rarity_fails(rarity, fails) VALUES(?,0) "
+                               "ON CONFLICT(rarity) DO UPDATE SET fails=0", (rrow[0],))
                 else:
-                    fini = age_min > (dur or 0) + 60
-            if fini:
-                db.execute("UPDATE listings SET status='settled', final_price=NULL WHERE auction_id=?",
-                           (aid,))
-                db.execute("""UPDATE proposals SET status='expiree'
-                              WHERE card_id=? AND status IN ('listed','accepted')""", (card_id,))
-                rrow = db.execute("SELECT rarity FROM proposals WHERE card_id=?",
-                                  (card_id,)).fetchone()
-                if rrow and rrow[0]:
                     db.execute("""INSERT INTO rarity_fails(rarity, fails) VALUES(?,1)
                                   ON CONFLICT(rarity) DO UPDATE SET fails=fails+1""", (rrow[0],))
-                db.commit()
-                log("sale_settled", card=card_id[:8], est=base, final=None,
-                    resultat="expire",
-                    note="archivee (absente du serveur ou expiree), slot libere")
+            db.commit()
+            log("sale_settled", card=card_id[:8], est=base,
+                final=(final if vendu else None),
+                resultat="vendu" if vendu else "expire",
+                gain=(round(final - base, 1) if vendu else None),
+                note=(None if vendu else "archivee (absente du serveur ou expiree), slot libere"))
+            continue
+        if a is None or "status" not in a:
             continue
         if a.get("status") in ("settled", "settled_sold"):
             final = a.get("final_price")
