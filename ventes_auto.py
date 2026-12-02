@@ -228,6 +228,15 @@ def monitor_listings(db, session):
     for aid, card_id, listed_at, base, dur, repriced in rows:
         d = api_get(session, "/api/marketplace/" + aid)
         if not isinstance(d, dict):
+            if d is None:
+                debut = parse_iso(listed_at)
+                age_min = ((datetime.now(timezone.utc) - debut).total_seconds() / 60
+                           if debut and debut.tzinfo else None)
+                if age_min is not None and age_min > (dur or 0) + 60:
+                    db.execute("UPDATE listings SET status='settled' WHERE auction_id=?", (aid,))
+                    db.commit()
+                    log("sale_settled", card=card_id[:8], est=base, final=None,
+                        note="enchere archivee (introuvable), slot libere")
             continue
         a = d.get("auction") if isinstance(d.get("auction"), dict) else d
         if "status" not in a:
