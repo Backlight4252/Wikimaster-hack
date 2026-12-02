@@ -2,10 +2,13 @@
 PIN dans .env (PANEL_PIN, defaut 1234). Aucune ecriture sans double confirmation cote UI.
 Actions : valider/refuser propositions (✓ accepte -> l'algo liste au meilleur moment, express 10 min,
 ✗ refuse + blacklist definitive), stopper/relancer les robots, ouvrir un pack, annuler une enchere."""
+import glob
 import json
 import os
 import re
 import subprocess
+import sys
+import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,42 +24,61 @@ VU_FILE = os.path.join(BASE, ".panneau_vu.json")
 _tokens = set()
 _balance = {"t": 0.0, "val": None}
 _cards_cache = {"t": 0.0, "d": {}}
+_mine_cache = {"t": 0.0, "ids": None}
+
+ROBOTS_CONTINU = ("analyse_marche", "packs_auto", "ventes_auto")
+ROBOTS_CHAINE = ("refresh_cookie", "historique_prix", "sales_from_history",
+                 "entrainer_modele", "flip_scan")
+CHAINE_HEURES = 6
+MIN_VENTES_14J = 3
 
 TRAD = {
-    "session_ok": "Session valide — le robot a bien authentifié.",
-    "session_failed": "Session expirée (401) — refais un cookie frais (refresh_cookie.py).",
-    "session_expired": "Session expirée — le robot s'arrête proprement.",
-    "rate_limited": "Le site demande un ralentissement (429) — pause automatique.",
-    "http_error": "Erreur réseau pendant une requête.",
-    "http_unexpected": "Réponse inattendue du site (statut anormal).",
-    "post_done": "Écriture envoyée au site avec succès.",
-    "dry_run_blocked_write": "Écriture bloquée : mode lecture (double verrou).",
-    "proposal_queued": "Nouvelle carte proposée à la vente (en attente de ta validation).",
-    "manual_listing": "Mise en vente manuelle déclenchée.",
-    "listing_rejected": "Le site a REFUSÉ une mise en vente (détail dans la ligne).",
-    "sale_settled": "Vente terminée ! La carte a trouvé preneur.",
-    "reprice_due": "Enchère sans offre à mi-durée — un reprice serait possible.",
-    "notification": "Notification du site reçue.",
-    "notification_keys": "Structure de notification découverte (debug).",
-    "pack_opened": "Paquet ouvert avec succès.",
-    "pack_open_dry_run": "Ouverture de paquet simulée (mode lecture).",
-    "pack_none_available": "Aucun paquet disponible pour le moment.",
-    "pack_open_uncertain": "Résultat d'ouverture incertain — jamais rejoué (sécurité).",
-    "pack_open_bad_response": "Réponse anormale du site à l'ouverture d'un paquet.",
-    "waiting_regen": "Attente de la régénération des paquets.",
+    "session_ok": "Session valide — le robot s'est bien authentifié auprès du site (cookie accepté).",
+    "session_failed": "Session expirée (401) — le cookie a été refusé ; lance refresh_cookie.py pour un cookie frais.",
+    "session_expired": "Session expirée — le robot s'arrête proprement en attendant un cookie frais.",
+    "rate_limited": "Le site demande un ralentissement (429) — pause automatique avant de continuer.",
+    "http_error": "Erreur réseau pendant une requête (site injoignable ou timeout).",
+    "http_unexpected": "Réponse inattendue du site (statut anormal) — rien de grave si isolé.",
+    "post_done": "Écriture envoyée au site avec succès (mise en vente, transfert, paquet…).",
+    "dry_run_blocked_write": "Écriture bloquée : mode lecture (double verrou WIKI_DRY_RUN/WIKI_ALLOW_WRITES).",
+    "proposal_queued": "Nouvelle carte proposée à la vente — elle attend ta validation dans « À valider ».",
+    "manual_listing": "Mise en vente déclenchée (validation manuelle ou express).",
+    "listing_rejected": "Le site a REFUSÉ une mise en vente — regarde le détail (carte non possédée, limite serveur…).",
+    "listing_skip": "Mise en vente sautée — la carte n'est plus possédée (déjà vendue/transférée), proposition retirée.",
+    "sale_settled": "Vente terminée — enchère réglée : vendue (avec gain) ou expirée sans acheteur, slot libéré.",
+    "reprice_due": "Enchère sans offre à mi-durée — un reprice (baisser le prix) serait possible.",
+    "notification": "Notification du site reçue (enchère gagnée, surenchérie, échange… — voir le détail).",
+    "notification_keys": "Structure de notification découverte (debug, une seule fois).",
+    "notification_data_keys": "Structure du détail de notification découverte (debug, une seule fois).",
+    "notifications_shape": "Format de /api/notifications analysé (debug, une seule fois).",
+    "pack_opened": "Paquet ouvert avec succès — regarde les cartes tirées dans les détails.",
+    "pack_open_dry_run": "Ouverture de paquet simulée (mode lecture, rien n'a été dépensé).",
+    "pack_none_available": "Aucun paquet disponible — le site régénère les paquets, le robot attend.",
+    "pack_open_uncertain": "Résultat d'ouverture incertain — le paquet n'est PAS rejoué (sécurité anti-double-dépense).",
+    "pack_open_bad_response": "Réponse anormale du site à l'ouverture d'un paquet — à vérifier sur le site.",
+    "waiting_regen": "Attente de la régénération des paquets (compte à rebours dans le détail).",
     "drain_done": "Vidage des paquets disponibles terminé.",
-    "drain_stopped_human_check": "ARRÊT : le site exige une vérification humaine (captcha).",
-    "card_pulled": "Nouvelle carte tirée d'un paquet.",
-    "market_scan": "Scan du marché terminé.",
-    "ending_scan": "Scan des enchères bientôt terminées.",
-    "collection_refresh": "Collection analysée et valeur recalculée.",
-    "flip_opportunity": "Opportunité de flip détectée (achat-revente).",
-    "snipe_candidate": "Candidat snipe : enchère finissant bientôt, prix très bas.",
-    "human_verification_required": "Vérification humaine requise par le site.",
-    "post_error": "Erreur pendant une écriture (résultat incertain).",
-    "stopped": "Robot arrêté proprement.",
-    "panneau_action": "Action déclenchée depuis le panneau.",
-    "sales_tick": "Cycle de vente exécuté.",
+    "drain_stopped_human_check": "ARRÊT : le site exige une vérification humaine (captcha) — complète-la dans Firefox puis relance.",
+    "card_pulled": "Nouvelle carte tirée d'un paquet et ajoutée à la collection.",
+    "market_scan": "Scan du marché terminé — les enchères en cours du site sont enregistrées.",
+    "ending_scan": "Scan des enchères bientôt terminées — alimente les candidats snipe.",
+    "collection_refresh": "Collection analysée — estimations recalculées et valeur du portefeuille mise à jour.",
+    "collection_scan": "Collection re-scannée depuis le site (inventaire des cartes possédées).",
+    "collection_shape_unexpected": "Format de collection inattendu (debug) — l'analyse a quand même continué.",
+    "flip_opportunity": "Opportunité de flip détectée (achat-revente rentable potentielle).",
+    "snipe_candidate": "Candidat snipe : enchère finissant dans moins de 5 min à prix très bas vs estimation.",
+    "human_verification_required": "Vérification humaine (captcha) requise par le site — arrêt propre du robot.",
+    "post_error": "Erreur pendant une écriture — résultat incertain, l'action n'est JAMAIS rejouée automatiquement.",
+    "stopped": "Robot arrêté proprement (stop.txt ou fermeture).",
+    "panneau_action": "Action déclenchée depuis le panneau (validation, express, refus, stop…).",
+    "sales_tick": "Cycle de vente exécuté — drain de la file acceptée vers les enchères (3 par tick max).",
+    "history_probe": "Sonde d'historique de prix : une carte supplémentaire interrogée (reprise possible si arrêt).",
+    "history_done": "Sonde d'historique terminée — les ventes réelles alimentent le modèle de prix.",
+    "transferts_envoye": "Transfert envoyé (cartes et/ou wikibidous) vers le compte cible.",
+    "auction_get_shape": "Structure de /api/marketplace/{id} découverte (debug, une seule fois).",
+    "lanceur_chaine": "Le lanceur démarre la chaîne périodique de 6 h.",
+    "log tourne": "Rotation de log : fichier trop gros (>5 Mo), archivé en .old.",
+    "abandonne": "Le lanceur a abandonné après plusieurs tentatives — regarde les détails.",
 }
 
 
@@ -79,6 +101,33 @@ def get_balance():
 
 def trad_event(ev):
     return TRAD.get(ev, ev)
+
+
+def reconcile_listings(db):
+    """Verite serveur (60 s max) : toute enchere 'active' chez nous mais absente de
+    /api/marketplace/mine 'selling' est finie -> archivee (le site ne renvoie plus
+    les encheres terminees, il faut ce recoupement sinon elles restent affichees)."""
+    now = time.time()
+    if _mine_cache["t"] and now - _mine_cache["t"] < 60:
+        return
+    _mine_cache["t"] = now
+    mine = api_get(make_session(), "/api/marketplace/mine")
+    if not isinstance(mine, dict):
+        _mine_cache["ids"] = None
+        return
+    ids = {s.get(k) for s in (mine.get("selling") or [])
+           for k in ("id", "auction_id") if isinstance(s, dict) and s.get(k)}
+    _mine_cache["ids"] = ids
+    rows = db.execute("SELECT auction_id, card_id FROM listings WHERE status='active'").fetchall()
+    for aid, card_id in rows:
+        if aid not in ids:
+            db.execute("UPDATE listings SET status='settled', final_price=NULL WHERE auction_id=?",
+                       (aid,))
+            db.execute("""UPDATE proposals SET status='expiree'
+                          WHERE card_id=? AND status IN ('listed','accepted')""", (card_id,))
+            log("sale_settled", card=card_id[:8], final=None, resultat="expire",
+                note="archivee par le panneau (absente du serveur), slot libere")
+    db.commit()
 
 
 def cards_index(session):
@@ -141,12 +190,18 @@ def _ensure(db):
         db.execute("ALTER TABLE proposals ADD COLUMN final_price REAL")
     if "sold_at" not in cols:
         db.execute("ALTER TABLE proposals ADD COLUMN sold_at TEXT")
+    if "prio" not in cols:
+        db.execute("ALTER TABLE proposals ADD COLUMN prio INTEGER DEFAULT 0")
     db.commit()
 
 
 def compute_state():
     db = connect_db()
     _ensure(db)
+    try:
+        reconcile_listings(db)
+    except Exception:
+        pass
     st = {}
     st["auth"] = True
     st["balance"] = get_balance()
@@ -155,12 +210,21 @@ def compute_state():
                       "ORDER BY snapshot_date DESC LIMIT 30").fetchall()
     st["portfolio"] = {"hist": hist[::-1], "total": hist[0][1] if hist else None,
                        "n_cards": hist[0][2] if hist else None}
-    st["top"] = db.execute("""SELECT title, rarity, is_shiny, est_now, copies, potential, recommendation, card_id
-        FROM collection_analytics ORDER BY est_now*copies DESC LIMIT 8""").fetchall()
+    liq = dict(db.execute("""SELECT card_id, COUNT(*) FROM sales_cache
+        WHERE settled_at >= datetime('now', '-14 day') GROUP BY card_id""").fetchall())
+    st["liq14"] = liq
+    tous = db.execute("""SELECT title, rarity, is_shiny, est_now, copies, potential, recommendation,
+        card_id FROM collection_analytics""").fetchall()
+    liquides = [t for t in tous if liq.get(t[7], 0) >= MIN_VENTES_14J]
+    st["top"] = sorted(liquides, key=lambda t: (t[3] or 0) * (t[4] or 1), reverse=True)[:8]
+    st["croissance"] = sorted(liquides, key=lambda t: t[5] or 0, reverse=True)[:5]
+    st["essoufflees"] = sorted([t for t in tous if t[6] == "sell"],
+                               key=lambda t: (t[3] or 0), reverse=True)[:5]
     st["pending"] = db.execute("""SELECT id, card_id, title, rarity, est, conf, base_price, duration_min,
         score, proposed_at FROM proposals WHERE status='pending' ORDER BY score DESC LIMIT 30""").fetchall()
     st["accepted"] = db.execute("""SELECT id, card_id, title, rarity, est, conf, base_price, duration_min,
-        proposed_at FROM proposals WHERE status='accepted' ORDER BY proposed_at DESC LIMIT 20""").fetchall()
+        proposed_at, COALESCE(prio,0), score FROM proposals WHERE status='accepted'
+        ORDER BY COALESCE(prio,0) DESC, (COALESCE(est,0)-base_price) DESC LIMIT 30""").fetchall()
     st["decisions"] = db.execute("""SELECT title, status, base_price, proposed_at FROM proposals
         WHERE status NOT IN ('pending','accepted') ORDER BY proposed_at DESC LIMIT 30""").fetchall()
     st["listings"] = db.execute("""SELECT l.card_id, l.base_price, l.duration_min, l.listed_at,
@@ -184,19 +248,37 @@ def compute_state():
     entries.reverse()
     parsed = [e for _, e in entries]
     st["logs"] = [{"ts": e.get("ts", "")[11:19], "event": e.get("event"),
-                   "trad": trad_event(e.get("event", "")), "raw": line[:220]}
-                  for line, e in entries[:120]]
+                   "trad": trad_event(e.get("event", "")),
+                   "det": " \u00b7 ".join(str(k) + " = " + str(v) for k, v in e.items()
+                                          if k not in ("ts", "event"))[:200],
+                   "raw": line[:220]}
+                  for line, e in entries[:200]]
     st["notifs"] = [{"ts": e.get("ts", "")[11:19], "msg": str(e.get("msg", "")), "type": e.get("type", "")}
                     for e in parsed if e.get("event") == "notification"][:30]
     st["opps"] = [{"event": e.get("event"), "msg": " ".join(str(v) for k, v in e.items()
                    if k not in ("ts", "event"))[:150]}
                   for e in parsed if e.get("event") in ("snipe_candidate", "flip_opportunity")][:10]
-    import glob
     robots = []
-    for f in sorted(glob.glob(os.path.join(BASE, "*.log"))):
-        age = time.time() - os.path.getmtime(f)
-        robots.append({"nom": os.path.basename(f), "age_min": round(age / 60, 1),
-                       "vivant": age < 900})
+    for nom in ROBOTS_CONTINU + ROBOTS_CHAINE + ("lanceur",):
+        if nom in ROBOTS_CHAINE:
+            f = os.path.join(BASE, nom + "_chaine.log")
+            typ = "chaine"
+        elif nom == "lanceur":
+            f = os.path.join(BASE, "lanceur.log")
+            typ = "systeme"
+        else:
+            f = os.path.join(BASE, nom + ".log")
+            typ = "continu"
+        try:
+            age = time.time() - os.path.getmtime(f)
+        except OSError:
+            age = None
+        r = {"nom": nom, "type": typ, "fichier": os.path.basename(f),
+             "age_min": (round(age / 60, 1) if age is not None else None),
+             "vivant": (age is not None and age < 900)}
+        if typ == "chaine" and age is not None:
+            r["next_min"] = max(0, round(CHAINE_HEURES * 60 - age / 60))
+        robots.append(r)
     st["robots"] = robots
     vu = {}
     try:
@@ -204,6 +286,7 @@ def compute_state():
     except Exception:
         pass
     st["vu_at"] = vu.get("closed_at")
+    st["vu_total"] = vu.get("total")
     st["human_check"] = ""
     for e in parsed[:120]:
         blob = (str(e.get("event", "")) + " " + str(e.get("msg", "")) + " "
@@ -211,6 +294,10 @@ def compute_state():
         if "human" in blob or "captcha" in blob:
             st["human_check"] = e.get("ts", "")[11:19]
             break
+    try:
+        st["imgs"] = {cid: m.get("img") for cid, m in _cards_cache["d"].items() if m.get("img")}
+    except Exception:
+        st["imgs"] = {}
     return st
 
 
@@ -249,6 +336,25 @@ def do_validate(q):
     db.close()
     log("panneau_action", action="accepte", card=card_id[:8], title=title, note="l'algo choisit le moment")
     return {"ok": "acceptee, mise en file"}
+
+
+def do_reorder(q):
+    pid, direction = q.get("id"), q.get("dir", "up")
+    db = connect_db()
+    _ensure(db)
+    row = db.execute("SELECT card_id FROM proposals WHERE id=? AND status='accepted'", (pid,)).fetchone()
+    if not row:
+        db.close()
+        return {"err": "proposition non acceptee"}
+    if direction == "up":
+        p = db.execute("SELECT COALESCE(MAX(prio),0)+1 FROM proposals WHERE status='accepted'").fetchone()[0]
+    else:
+        p = db.execute("SELECT COALESCE(MIN(prio),0)-1 FROM proposals WHERE status='accepted'").fetchone()[0]
+    db.execute("UPDATE proposals SET prio=? WHERE id=?", (p, pid))
+    db.commit()
+    db.close()
+    log("panneau_action", action="reorder_" + direction, card=row[0][:8], prio=p)
+    return {"ok": "ordre mis a jour"}
 
 
 def do_action(q):
@@ -291,9 +397,61 @@ def do_action(q):
         except Exception as e:
             return {"err": str(e)[:100]}
     if typ == "vu":
-        json.dump({"closed_at": now_iso()}, open(VU_FILE, "w", encoding="utf-8"))
+        db = connect_db()
+        _ensure(db)
+        tot = db.execute("SELECT total FROM collection_value_history "
+                         "ORDER BY snapshot_date DESC LIMIT 1").fetchone()
+        db.close()
+        json.dump({"closed_at": now_iso(), "total": (tot[0] if tot else None)},
+                  open(VU_FILE, "w", encoding="utf-8"))
         return {"ok": "marque comme vu"}
+    if typ in ("robot_stop", "robot_start", "robot_restart") and q.get("robot"):
+        return action_robot(q["robot"], typ)
+    if typ == "robot_log" and q.get("robot"):
+        return log_robot(q["robot"])
     return {"err": "action inconnue"}
+
+
+def _pid_de(nom):
+    """PIDs des processus python(w) qui executent <nom>.py (ou _chaine)."""
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-CimInstance Win32_Process | Where-Object {$_.CommandLine -match '" + nom + "' "
+             "-and $_.CommandLine -match 'python'} | Select-Object -ExpandProperty ProcessId"],
+            capture_output=True, text=True, timeout=20).stdout
+        return [int(x) for x in out.split() if x.strip().isdigit()]
+    except Exception:
+        return []
+
+
+def action_robot(nom, typ):
+    script = nom + ".py"
+    if not os.path.exists(os.path.join(BASE, script)):
+        return {"err": "script inconnu : " + script}
+    if typ in ("robot_stop", "robot_restart"):
+        for pid in _pid_de(nom):
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=20)
+        log("panneau_action", action=typ, robot=nom)
+    if typ in ("robot_start", "robot_restart"):
+        pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        if not os.path.exists(pyw):
+            pyw = sys.executable
+        subprocess.Popen([pyw, script], cwd=BASE, creationflags=0x08000000)
+        log("panneau_action", action=typ, robot=nom)
+        return {"ok": nom + " relance" if typ == "robot_restart" else nom + " lance"}
+    return {"ok": nom + " arrete"}
+
+
+def log_robot(nom):
+    if nom in ROBOTS_CHAINE:
+        f = os.path.join(BASE, nom + "_chaine.log")
+    elif nom == "lanceur":
+        f = os.path.join(BASE, "lanceur.log")
+    else:
+        f = os.path.join(BASE, nom + ".log")
+    lignes = tail(f, 80)
+    return {"ok": True, "fichier": os.path.basename(f), "lignes": lignes}
 
 
 class H(BaseHTTPRequestHandler):
@@ -352,6 +510,8 @@ class H(BaseHTTPRequestHandler):
             return
         if self.path == "/api/validate":
             self._json(do_validate(q))
+        elif self.path == "/api/reorder":
+            self._json(do_reorder(q))
         elif self.path == "/api/action":
             self._json(do_action(q))
         else:
@@ -461,7 +621,13 @@ cursor:pointer;font-family:inherit}
 .dot.o{background:var(--or);box-shadow:0 0 8px rgba(232,195,74,.6)}
 .lg code{font-size:11.5px;color:#a8b2a8;word-break:break-all}
 .evtag{color:var(--mut);font-size:11px}
-.robot{display:flex;align-items:center;gap:14px;padding:14px 18px;border-radius:16px;margin-bottom:9px}
+.robot{display:flex;align-items:center;gap:14px;padding:14px 18px;border-radius:16px;margin-bottom:9px;flex-wrap:wrap}
+.rlog{width:100%;margin:2px 0 4px;padding:10px 14px;border-radius:12px;background:rgba(0,0,0,.35);border:1px solid var(--line);
+max-height:260px;overflow-y:auto;font-size:11.5px;line-height:1.6;color:#a8b2a8;white-space:pre-wrap;word-break:break-word}
+.timg{width:30px;height:40px;object-fit:cover;border-radius:6px;vertical-align:-11px;margin-right:8px;background:#171a17;border:1px solid var(--line)}
+.mini{border:0;background:rgba(255,255,255,.06);color:var(--txt);border-radius:9px;padding:5px 10px;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600}
+.mini:hover{filter:brightness(1.3);background:rgba(255,255,255,.1)}
+.mini.dg{color:#ff9d9d;background:rgba(255,93,93,.1)}
 .pulse{width:10px;height:10px;border-radius:50%;flex:none}
 .pulse.ok{background:var(--acc);box-shadow:0 0 0 0 rgba(49,196,111,.5);animation:pl 2s infinite}
 .pulse.ko{background:var(--rouge)}
@@ -529,7 +695,6 @@ padding:7px 16px;font-size:13px;cursor:pointer;font-family:inherit;font-weight:6
 <a data-t="val"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-5"/><circle cx="12" cy="12" r="9"/></svg><span class="tx">&Agrave; valider</span><span class="bdg hot" id="bval">0</span></a>
 <a data-t="acc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg><span class="tx">Accept&eacute;es</span><span class="bdg" id="bacc">0</span></a>
 <a data-t="ventes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18l-2 9H5L3 6z"/><circle cx="9" cy="20" r="1"/><circle cx="17" cy="20" r="1"/></svg><span class="tx">Ventes</span><span class="bdg" id="bven">0</span></a>
-<a data-t="opp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg><span class="tx">Opportunit&eacute;s</span></a>
 <a data-t="logs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="tx">Logs</span></a>
 <a data-t="sante"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21C7 17 3 13.5 3 9.5 3 7 5 5 7.5 5c1.7 0 3.3.9 4.5 2.4C13.2 5.9 14.8 5 16.5 5 19 5 21 7 21 9.5c0 4-4 7.5-9 11.5z"/></svg><span class="tx">Sant&eacute;</span></a>
 <a data-t="act"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 00-.2-1.6l2-1.6-2-3.4-2.4 1a7 7 0 00-2.8-1.6L13.2 2h-2.4l-.4 2.8a7 7 0 00-2.8 1.6l-2.4-1-2 3.4 2 1.6A7 7 0 005 12c0 .5.1 1.1.2 1.6l-2 1.6 2 3.4 2.4-1a7 7 0 002.8 1.6l.4 2.8h2.4l.4-2.8a7 7 0 002.8-1.6l2.4 1 2-3.4-2-1.6c.1-.5.2-1.1.2-1.6z"/></svg><span class="tx">Actions</span></a>
@@ -539,7 +704,7 @@ padding:7px 16px;font-size:13px;cursor:pointer;font-family:inherit;font-weight:6
 <script>
 let tok=sessionStorage.tok||"",S=null,tab="port",brut=false;
 const $=q=>document.querySelector(q);
-const TITRE={port:"Portefeuille",val:"À valider",acc:"Acceptées — en file",ventes:"Ventes",opp:"Opportunités",logs:"Logs",sante:"Santé des robots",act:"Actions système"};
+const TITRE={port:"Portefeuille",val:"À valider",acc:"Acceptées — en file",ventes:"Ventes",logs:"Logs",sante:"Santé des robots",act:"Actions système"};
 const RCOL={C:"C",PC:"PC",R:"R",SR:"SR",UR:"UR",L:"L"};
 const SEV={sale_settled:"g",post_done:"g",pack_opened:"g",proposal_queued:"o",reprice_due:"o",waiting_regen:"o",
 listing_rejected:"r",human_verification_required:"r",drain_stopped_human_check:"r",session_failed:"r",session_expired:"r",
@@ -558,30 +723,47 @@ if(r.status==401){out();return{}}return r.json()}
 function arm(btn,fn){let old=btn.textContent;if(btn.dataset.armed){btn.dataset.armed='';btn.classList.remove('armed');btn.disabled=true;fn().then(()=>load())}
 else{btn.dataset.armed='1';btn.classList.add('armed');btn.textContent='Confirmer ?';setTimeout(()=>{btn.textContent=old;btn.classList.remove('armed');delete btn.dataset.armed},2600)}}
 function busy(){return !!document.querySelector('.btn.armed,[data-armed="1"]')}
-function deltaPort(){if(!S||!S.vu_at||!S.portfolio.hist.length)return null;
-let vu=S.vu_at.slice(0,10),ref=null;for(let p of S.portfolio.hist){if(p[0]>=vu){ref=p[1];break}}
-if(ref==null)ref=S.portfolio.hist[0][1];return S.portfolio.total-ref}
-function top5(key,desc){return [...S.top].sort((a,b)=>(b[key]-a[key])*(desc?1:-1)).slice(0,5)}
-function spark(){let c=document.getElementById('spark');if(!c)return;let dpr=window.devicePixelRatio||1;
+function deltaPort(){if(!S||!S.vu_total||!S.portfolio.total)return null;return S.portfolio.total-S.vu_total}
+let SPK=null;
+function drawSpark(hi){let c=document.getElementById('spark');if(!c||!S)return;let dpr=window.devicePixelRatio||1;
 let w=c.clientWidth,ht=150;c.width=w*dpr;c.height=ht*dpr;let x=c.getContext('2d');x.scale(dpr,dpr);x.clearRect(0,0,w,ht);
-let d=S.portfolio.hist.map(p=>p[1]).filter(v=>v!=null);if(d.length<2){x.fillStyle='#8b958b';x.font='12px system-ui';
-x.fillText('Pas encore assez de points — la courbe apparaîtra bientôt.',14,ht/2);return}
-let mn=Math.min(...d),mx=Math.max(...d),pad=(mx-mn)*0.15||1;mn-=pad;mx+=pad;
-let px=i=>12+(w-24)*i/(d.length-1),py=v=>ht-18-(ht-30)*(v-mn)/(mx-mn);
+let pts=S.portfolio.hist.filter(p=>p[1]!=null).map(p=>({t:p[0],v:p[1]}));
+if(!pts.length){x.fillStyle='#8b958b';x.font='12px system-ui';
+x.fillText('Pas encore de donnees : analyse_marche enregistre un point par jour.',14,ht/2);return}
+let vs=pts.map(p=>p.v),mn=Math.min(...vs),mx=Math.max(...vs),pad=(mx-mn)*0.15||1;mn-=pad;mx+=pad;
+let px=i=>34+(w-48)*i/(pts.length-1),py=v=>ht-24-(ht-40)*(v-mn)/(mx-mn);
+SPK={pts:pts,px:px,py:py};
+x.fillStyle='#8b958b';x.font='10px system-ui';
+x.fillText(n(Math.round(mx-pad))+' wb',4,10);x.fillText(n(Math.round(mn+pad))+' wb',4,ht-14);
+x.fillText(pts[0].t.slice(5),px(0)-8,ht-6);
+if(pts.length>1)x.fillText(pts[pts.length-1].t.slice(5),w-40,ht-6);
 let gr=x.createLinearGradient(0,0,0,ht);gr.addColorStop(0,'rgba(49,196,111,.30)');gr.addColorStop(1,'rgba(49,196,111,0)');
-x.beginPath();x.moveTo(px(0),py(d[0]));d.forEach((v,i)=>x.lineTo(px(i),py(v)));
-x.lineTo(px(d.length-1),ht);x.lineTo(px(0),ht);x.closePath();x.fillStyle=gr;x.fill();
-x.beginPath();d.forEach((v,i)=>i?x.lineTo(px(i),py(v)):x.moveTo(px(i),py(v)));
-x.strokeStyle='#31c46f';x.lineWidth=2.2;x.lineJoin='round';x.stroke();
-let lx=px(d.length-1),ly=py(d[d.length-1]);x.beginPath();x.arc(lx,ly,3.6,0,7);x.fillStyle='#7ce8a8';x.fill()}
-function topTable(rows){return '<table><tr><th>Carte</th><th>Rareté</th><th>Est.</th><th>Copies</th><th>Potentiel</th></tr>'+
-rows.map(t=>'<tr><td><b class="tclick" data-fiche="'+h(t[7])+'">'+h(t[0])+'</b>'+(t[2]?' <span class="shiny">✦</span>':'')+'</td><td>'+rt(t[1])+'</td><td style="color:var(--or)">'+n(t[3])+'</td><td>'+n(t[4])+'</td><td>'+(t[5]>0?'+':'')+n(t[5])+'</td></tr>').join('')+'</table>'}
+if(pts.length>1){x.beginPath();x.moveTo(px(0),py(pts[0].v));pts.forEach((p,i)=>x.lineTo(px(i),py(p.v)));
+x.lineTo(px(pts.length-1),ht-20);x.lineTo(px(0),ht-20);x.closePath();x.fillStyle=gr;x.fill();
+x.beginPath();pts.forEach((p,i)=>i?x.lineTo(px(i),py(p.v)):x.moveTo(px(i),py(p.v)));
+x.strokeStyle='#31c46f';x.lineWidth=2.2;x.lineJoin='round';x.stroke()}
+pts.forEach((p,i)=>{x.beginPath();x.arc(px(i),py(p.v),3.2,0,7);x.fillStyle='#7ce8a8';x.fill()});
+if(hi!=null&&pts[hi]){let p=pts[hi],X=px(hi),Y=py(p.v);
+x.strokeStyle='rgba(255,255,255,.25)';x.beginPath();x.moveTo(X,8);x.lineTo(X,ht-22);x.stroke();
+x.beginPath();x.arc(X,Y,4.4,0,7);x.fillStyle='#fff';x.fill();
+let lbl=p.t+' · '+n(Math.round(p.v))+' wb';x.font='11px system-ui';let tw=x.measureText(lbl).width+14;
+let tx=Math.min(Math.max(X-tw/2,4),w-tw-4);
+if(x.roundRect){x.fillStyle='rgba(10,11,10,.94)';x.strokeStyle='rgba(255,255,255,.18)';
+x.beginPath();x.roundRect(tx,4,tw,20,6);x.fill();x.stroke()}
+x.fillStyle='#eef2ee';x.fillText(lbl,tx+7,18)}}
+function spark(){drawSpark(null);let c=document.getElementById('spark');if(!c)return;
+c.onmousemove=e=>{if(!SPK)return;let r=c.getBoundingClientRect(),mx=e.clientX-r.left,best=0,bd=1e9;
+SPK.pts.forEach((p,i)=>{let d=Math.abs(SPK.px(i)-mx);if(d<bd){bd=d;best=i}});drawSpark(best)};
+c.onmouseleave=()=>drawSpark(null)}
+function timg(cid){let u=(S.imgs||{})[cid];return u?'<img class="timg" src="'+h(u)+'" loading="lazy">':''}
+function topTable(rows,avecV){return '<table><tr><th>Carte</th><th>Rareté</th><th>Est.</th><th>Copies</th>'+(avecV?'<th title="Nombre de ventes réelles de cette carte sur les 14 derniers jours (source de confiance du prix)">Ventes 14 j</th>':'<th title="Potentiel /100 : 30% popularité Wikipédia + 20% qualité + 20% rareté + 20% liquidité + 10% tendance marché">Potentiel /100</th>')+'</tr>'+
+rows.map(t=>'<tr><td>'+timg(t[7])+'<b class="tclick" data-fiche="'+h(t[7])+'">'+h(t[0])+'</b>'+(t[2]?' <span class="shiny">✦</span>':'')+'</td><td>'+rt(t[1])+'</td><td style="color:var(--or)">'+n(t[3])+'</td><td>'+n(t[4])+'</td><td>'+(avecV?n((S.liq14||{})[t[7]]||0):n(t[5]))+'</td></tr>').join('')+'</table>'}
 function hero(){let d=deltaPort();
 return '<div class="hero glass"><div><div class="lab">Valeur estimée du portefeuille</div>'+
 '<div class="big">'+n(S.portfolio.total)+' wb</div>'+
-(d==null?'':'<div class="delta '+(d>=0?'up':'dn')+'">'+(d>=0?'▲ +':'▼ ')+n(Math.round(d))+' wb <span class="when">depuis ta dernière visite ('+h(ecart())+')</span></div>')+
-'</div><div style="text-align:right"><button class="btn gh" data-sys="vu">Marquer comme vu</button>'+
-'<div class="note">Le delta repart de zéro à chaque clic ou fermeture prolongée.</div></div></div>'}
+(d==null?'':'<div class="delta '+(d>=0?'up':'dn')+'">'+(d>=0?'▲ +':'▼ ')+n(Math.round(d))+' wb <span class="when">depuis ton dernier « marquer comme vu » ('+h(ecart())+')</span></div>')+
+'</div><div style="text-align:right"><button class="btn gh" onclick="post(&quot;/api/action&quot;,{type:&quot;vu&quot;}).then(load)">Marquer comme vu</button>'+
+'<div class="note">Clique pour figer la valeur actuelle : le delta mesure ensuite ton gain/perte depuis ce point (imédiat, sans confirmation).</div></div></div>'}
 function render(){
 if(!S)return;$('#nav').style.display='flex';$('#main').style.display='block';$('#login').style.display='none';
 $('#bval').textContent=S.pending.length;$('#bacc').textContent=S.accepted.length;$('#bven').textContent=S.listings.length;
@@ -595,23 +777,26 @@ let human=S.human_check?'<div class="banner"><b>⚠ Vérification humaine requis
 if(tab=='port'){
 m.innerHTML=top+human+hero()+
 '<div class="sparkwrap glass"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;color:var(--mut);margin-bottom:8px">Évolution (30 derniers jours)</div><canvas id="spark"></canvas></div>'+
-'<h3>Top 5 valeurs <span class="hint">estimation × copies</span></h3><div class="panel glass">'+topTable([...S.top].sort((a,b)=>b[3]*b[4]-a[3]*a[4]).slice(0,5))+'</div>'+
+'<h3>Top valeurs <span class="hint">estimation × copies — seules les cartes avec au moins 3 ventes réelles sur 14 jours sont classées (prix fiable), les autres sont écartées</span></h3><div class="panel glass">'+(S.top.length?topTable(S.top.slice(0,5),true):'<div class="empty">Aucune carte assez échangée sur 14 jours pour un chiffre fiable — le classement se remplira avec les ventes réelles.</div>')+'</div>'+
 '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:13px">'+
-'<div><h3>Top 5 croissance <span class="hint">potentiel de hausse</span></h3><div class="panel glass">'+topTable(top5(5,true))+'</div></div>'+
-'<div><h3>Top 5 essoufflées <span class="hint">candidats à la vente</span></h3><div class="panel glass">'+topTable(top5(5,false))+'</div></div></div>'}
+'<div><h3>Top croissance <span class="hint">potentiel /100 le plus élevé = cartes qui devraient prendre de la valeur — à garder</span></h3><div class="panel glass">'+(S.croissance.length?topTable(S.croissance):'<div class="empty">Pas encore assez de cartes liquides.</div>')+'</div></div>'+
+'<div><h3>À vendre en priorité <span class="hint">recommandation « vendre » du bot (potentiel &lt; 40/100 ou doublon) — plus de marge de progression attendue</span></h3><div class="panel glass">'+(S.essoufflees.length?topTable(S.essoufflees):'<div class="empty">Aucune carte recommandée à la vente — tout est conservé.</div>')+'</div></div></div>'+
+'<div class="note"><b>Potentiel /100</b> = score du bot (0-100) : 30 % popularité Wikipédia (vues 30 j) + 20 % qualité (Q-score) + 20 % rareté + 20 % liquidité (ventes récentes de la rareté) + 10 % tendance du marché. Haut = garde, bas = vends. La colonne « ventes 14 j » = nombre de ventes réelles de la carte sur 2 semaines (fiabilité du prix).</div>'}
 else if(tab=='val'){
 m.innerHTML=top+human+'<div class="note" style="margin-bottom:14px">✓ <b>Accepter</b> = la carte rejoint la file, l’algo la listera au meilleur moment (aucun délai max) · ⚡ <b>Express</b> = mise en vente immédiate 10 min · ✗ <b>Non</b> = refus définitif (blacklist par ID)</div>'+
 (S.pending.length?'':'<div class="empty glass" style="margin-top:14px"><div class="sym">✓</div>Rien à valider pour le moment.<br>Les nouvelles propositions arrivent ici automatiquement.</div>')+
-S.pending.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
+S.pending.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+timg(p[1])+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
 '<div class="det"><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">conf '+p[5]+'</span><span class="chip">départ '+n(p[6])+' wb</span><span class="chip">durée '+(p[7]??60)+' min</span><span class="chip" style="color:var(--acc2)">score '+p[8]+'</span></div></div>'+
 '<div class="pc-a"><button class="btn ok" data-val="'+p[0]+'" data-act="ok" data-mode="defaut">✓ Accepter</button>'+
 '<button class="btn gh" data-val="'+p[0]+'" data-act="ok" data-mode="express">⚡ Express</button>'+
 '<button class="btn dg" data-val="'+p[0]+'" data-act="non">✗ Non</button></div></div>').join('')}
 else if(tab=='acc'){
-m.innerHTML=top+human+(S.accepted.length?'':'<div class="empty glass"><div class="sym">⏳</div>File vide — accepte des cartes dans « À valider ».</div>')+
-S.accepted.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
-'<div class="det"><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">départ '+n(p[5])+' wb</span><span class="chip">depuis '+(p[8]||'').slice(11,16)+'</span></div></div>'+
-'<div class="pc-a"><span class="chip" style="color:var(--acc2)">l’algo liste dès qu’un slot se libère</span></div></div>').join('')}
+let rend=p=>Math.round(((p[4]||0)-p[6])*10)/10;
+m.innerHTML=top+human+'<div class="note" style="margin-bottom:14px">Ordre de passage : <b>prio manuelle</b> (▲/▼) puis <b>rendement</b> (estimation − prix de départ). Drain : 3 cartes par tick (~6 min), max 5 enchères simultanées côté serveur.</div>'+
+(S.accepted.length?'':'<div class="empty glass"><div class="sym">⏳</div>File vide — accepte des cartes dans « À valider ».</div>')+
+S.accepted.map((p,i)=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+timg(p[1])+h(p[2])+(p[3]=='L'?' <span class="shiny">✦</span>':'')+'</div>'+
+'<div class="det"><span class="chip" style="color:var(--acc2);font-weight:700">#'+(i+1)+'</span><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">départ '+n(p[6])+' wb</span><span class="chip" style="color:'+(rend(p)>=0?'var(--acc2)':'#ff9d9d')+'">rendement '+(rend(p)>=0?'+':'')+n(rend(p))+' wb</span><span class="chip">depuis '+(p[8]||'').slice(11,16)+'</span>'+(p[9]>0?'<span class="chip" style="color:var(--or)">prio manuelle</span>':'')+'</div></div>'+
+'<div class="pc-a"><button class="mini" data-ro="'+p[0]+'" data-dir="up" title="Passer en premier">▲</button><button class="mini" data-ro="'+p[0]+'" data-dir="down" title="Passer en dernier">▼</button></div></div>').join('')}
 else if(tab=='ventes'){
 let b=S.bilan||[0,0,0];
 m.innerHTML=top+human+
@@ -627,18 +812,28 @@ S.listings.map(l=>'<tr><td class="ttl tclick" data-fiche="'+h(l[0])+'">'+h(l[4])
 (S.vendues.length?'<div class="panel glass"><table><tr><th>Carte</th><th>Raret&eacute;</th><th>D&eacute;part</th><th>Vendu</th><th>Gain</th><th>&Agrave;</th></tr>'+
 S.vendues.map(v=>{let g=Math.round((v[4]-v[3])*10)/10;return '<tr><td class="ttl tclick" data-fiche="'+h(v[0])+'">'+h(v[1])+'</td><td><span class="rt r-'+h(RCOL[v[2]]||'C')+'">'+h(v[2])+'</span></td><td>'+n(v[3])+' wb</td><td><b>'+n(v[4])+' wb</b></td><td style="font-weight:700;color:'+(g>=0?'var(--acc2)':'#ff9d9d')+'">'+(g>=0?'+':'')+n(g)+'</td><td>'+(v[6]||'').slice(11,16)+'</td></tr>'}).join('')+'</table></div>'
 :'<div class="empty glass">Aucune vente termin&eacute;e pour l\u2019instant &mdash; les ench&egrave;res durent 10 &agrave; 30 min, le bilan se remplit d&egrave;s la premi&egrave;re vente.</div>')}
-else if(tab=='opp'){
-m.innerHTML=top+human+(S.opps.length?'':'<div class="empty glass"><div class="sym">⚡</div>Aucune opportunité en cours — normal, les vraies aubaines sont rares.</div>')+
-S.opps.map(o=>'<div class="lg glass" style="border-radius:12px;margin-bottom:8px"><span class="dot '+(o.event=='snipe_candidate'?'o':'g')+'"></span><b>'+(o.event=='snipe_candidate'?'🎯 Snipe':'🔁 Flip')+'</b><span>'+h(o.msg)+'</span></div>').join('')}
 else if(tab=='logs'){
 m.innerHTML=top+human+'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><span class="note">Chaque événement est traduit et expliqué.</span><div class="seg"><button class="'+(brut?'':'on')+'" onclick="brut=false;render()">Clair</button><button class="'+(brut?'on':'')+'" onclick="brut=true;render()">Brut</button></div></div>'+
 '<div class="panel glass">'+S.logs.map(l=>brut
 ?'<div class="lg"><span class="t">'+l.ts+'</span><code>'+h(l.raw)+'</code></div>'
-:'<div class="lg"><span class="t">'+l.ts+'</span><span class="dot '+(SEV[l.event]||'')+'"></span><span><b>'+h(l.trad)+'</b> <span class="evtag">('+h(l.event)+')</span></span></div>').join('')+'</div>'}
+:'<div class="lg"><span class="t">'+l.ts+'</span><span class="dot '+(SEV[l.event]||'')+'"></span><span><b>'+h(l.trad)+'</b> <span class="evtag">('+h(l.event)+')</span>'+(l.det?'<br><span class="evtag">'+h(l.det)+'</span>':'')+'</span></div>').join('')+'</div>'}
 else if(tab=='sante'){
-m.innerHTML=top+human+S.robots.map(r=>'<div class="robot glass"><span class="pulse '+(r.vivant?'ok':'ko')+'"></span><b>'+h(r.nom.replace('.log',''))+'</b><span style="color:var(--mut);font-size:12.5px">dernière activité il y a '+r.age_min+' min</span>'+
-'<span style="margin-left:auto;font-size:12.5px;font-weight:700;color:'+(r.vivant?'var(--acc2)':'#ff9d9d')+'">'+(r.vivant?'actif':'silencieux')+'</span></div>').join('')+
-'<div class="note">Pastille verte pulsante = le robot a écrit dans son log il y a moins de 15 min.</div>'}
+let grp=(titre,txt,liste)=>'<h3>'+titre+' <span class="hint">'+txt+'</span></h3>'+(liste.length?'':'<div class="empty glass">Aucun.</div>')+
+liste.map(r=>'<div class="robot glass"><span class="pulse '+(r.vivant?'ok':'ko')+'"></span><b>'+h(r.nom)+'</b>'+
+'<span class="chip">'+(r.type=='continu'?'tourne en continu (tick ~6 min)':(r.type=='chaine'?'chaîne 6 h':'système'))+'</span>'+
+'<span style="color:var(--mut);font-size:12.5px">'+(r.age_min==null?'jamais lancé':('dernière activité il y a '+r.age_min+' min'))+(r.next_min!=null?(' · prochaine exécution dans '+r.next_min+' min'):'')+'</span>'+
+'<span style="margin-left:auto;display:flex;gap:6px;align-items:center">'+
+'<span style="font-size:12.5px;font-weight:700;color:'+(r.vivant?'var(--acc2)':'#ff9d9d')+'">'+(r.vivant?'actif':'inactif')+'</span>'+
+'<button class="mini" data-robot="start" data-nom="'+h(r.nom)+'" title="Démarrer">▶</button>'+
+'<button class="mini dg" data-robot="stop" data-nom="'+h(r.nom)+'" title="Arrêter">⏹</button>'+
+'<button class="mini" data-robot="restart" data-nom="'+h(r.nom)+'" title="Redémarrer">↻</button>'+
+'<button class="mini" data-robot="log" data-nom="'+h(r.nom)+'" title="Voir le log">📄 log</button></span>'+
+'<div class="rlog" id="rlog-'+h(r.nom)+'" style="display:none"></div></div>').join('');
+m.innerHTML=top+human+
+grp('Robots continus','tournent en permanence : analyse du marché, paquets, ventes',S.robots.filter(r=>r.type=='continu'))+
+grp('Chaîne 6 h','relancés toutes les 6 h par le lanceur : cookie, historique de prix, modèle, snipe',S.robots.filter(r=>r.type=='chaine'))+
+grp('Système','le lanceur supervise tout (watchdog ×3, rotation des logs)',S.robots.filter(r=>r.type=='systeme'))+
+'<div class="note">▶ démarrer · ⏹ arrêter (double clic = confirmer) · ↻ redémarrer · 📄 affiche le log sous le robot. Pastille verte = activité il y a moins de 15 min — la chaîne 6 h est normale à « inactif » entre deux passages.</div>'}
 else if(tab=='act'){
 m.innerHTML=top+human+'<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">'+
 '<div class="acard glass"><div class="l">Robots</div><p><button class="btn dg" data-sys="stop">⏻ Stopper les robots</button></p><p><button class="btn gh" data-sys="relancer">↻ Relancer les robots</button></p><div class="note">Stop = arrêt propre sous 60 s (stop.txt). Relancer = redémarre toute la chaîne.</div></div>'+
@@ -724,6 +919,20 @@ function val(btn,id,action,mode){arm(btn,()=>post('/api/validate',{id:id,action:
 document.querySelectorAll('nav a').forEach(a=>a.onclick=()=>{tab=a.dataset.t;render()});
 document.addEventListener('click',function(e){let f=e.target.closest('[data-fiche]');
 if(f){fiche(f.dataset.fiche);return}
+let ro=e.target.closest('[data-ro]');
+if(ro){ro.disabled=true;post('/api/reorder',{id:+ro.dataset.ro,dir:ro.dataset.dir}).then(()=>load());return}
+let rb=e.target.closest('[data-robot]');
+if(rb){let nom=rb.dataset.nom,typ=rb.dataset.robot;
+if(typ=='log'){let p=document.getElementById('rlog-'+nom);
+if(p.style.display=='none'){p.style.display='';p.textContent='chargement…';
+post('/api/action',{type:'robot_log',robot:nom}).then(j=>{p.textContent=(j.fichier?j.fichier+'\n':'')+((j.lignes||[]).join('\n')||'(vide)')})}
+else p.style.display='none';return}
+if(typ=='start'||typ=='restart'){rb.disabled=true;post('/api/action',{type:'robot_'+typ,robot:nom}).then(j=>{if(j.err)alert(j.err);load()});return}
+if(rb.dataset.armed){rb.dataset.armed='';rb.classList.remove('armed');rb.disabled=true;
+post('/api/action',{type:'robot_stop',robot:nom}).then(load)}
+else{rb.dataset.armed='1';rb.classList.add('armed');rb.textContent='Confirmer ?';
+setTimeout(()=>{rb.textContent='⏹';rb.classList.remove('armed');delete rb.dataset.armed},2600)}
+return}
 let b=e.target.closest('[data-val]');
 if(b){val(b,+b.dataset.val,b.dataset.act,b.dataset.mode);return}
 b=e.target.closest('[data-sys]');if(b)sysAct(b,b.dataset.sys,b.dataset.id)});
@@ -734,7 +943,19 @@ if(tok)boot();
 </script></body></html>
 """
 
+def _precharge():
+    """Rechauffe l'index des cartes (images, wiki, atk/def) en arriere-plan
+    pour que l'ouverture d'une fiche soit instantanee."""
+    while True:
+        try:
+            cards_index(make_session())
+        except Exception:
+            pass
+        time.sleep(600)
+
+
 if __name__ == "__main__":
+    threading.Thread(target=_precharge, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     print("Panneau v7 sur http://127.0.0.1:" + str(PORT) + " — PIN dans .env (PANEL_PIN)")
     srv.serve_forever()
