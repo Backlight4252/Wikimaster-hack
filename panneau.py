@@ -95,6 +95,7 @@ def cards_index(session):
             c = item.get("card") or item
             out[c.get("id")] = {
                 "img": c.get("image_url"), "wiki": c.get("wikipedia_url"),
+                "wt": c.get("wikipedia_title"),
                 "atk": c.get("atk") if c.get("atk") is not None else c.get("attack"),
                 "df": c.get("def") if c.get("def") is not None else c.get("defense"),
                 "pv": c.get("pageviews"), "q": c.get("q_score")}
@@ -283,6 +284,7 @@ class H(BaseHTTPRequestHandler):
         b = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
@@ -302,6 +304,7 @@ class H(BaseHTTPRequestHandler):
             b = PAGE.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
@@ -477,6 +480,19 @@ input{font-family:inherit}
 .fclose{position:absolute;top:14px;right:16px;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:10px;
 color:var(--txt);width:32px;height:32px;cursor:pointer;font-size:15px}
 .fbox{position:relative}
+.fcolimg{flex:none;width:190px;display:flex;flex-direction:column;gap:8px}
+.fcolimg .fimg{width:190px}
+.fad{display:flex;justify-content:space-between;font-size:12px;color:var(--mut);padding:0 4px}
+.fad b{color:var(--txt)}
+.fsum{font-size:13px;line-height:1.55;color:#c8d0c8;margin:10px 0;max-height:130px;overflow-y:auto}
+.ftabs{display:flex;gap:6px;margin:12px 0 4px}
+.fbtn{background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--mut);border-radius:10px;
+padding:7px 16px;font-size:13px;cursor:pointer;font-family:inherit;font-weight:600}
+.fbtn.on{background:rgba(49,196,111,.14);color:var(--acc2);border-color:rgba(49,196,111,.35)}
+.fmar{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px;margin:12px 0}
+.fmar div{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:12px;padding:9px 11px}
+.fmar .l{font-size:10px;text-transform:uppercase;letter-spacing:.7px;color:var(--mut)}
+.fmar .v{font-size:15px;font-weight:700;margin-top:3px}
 .tclick{cursor:pointer}
 .tclick:hover{color:var(--acc2)}
 @media(max-width:820px){nav{width:70px}nav a span.tx,.logo small,nav .foot{display:none}.logo{font-size:17px}}
@@ -488,7 +504,7 @@ color:var(--txt);width:32px;height:32px;cursor:pointer;font-size:15px}
 <button class="btn ok" onclick="login()">Entrer</button>
 <div id="lerr"></div></div></div>
 <nav id="nav" style="display:none">
-<div class="logo"><span class="w">Wiki</span>Panneau<small>Centre de contr&ocirc;le</small></div>
+<div class="logo"><span class="w">Wiki</span>Panneau<small>Centre de contr&ocirc;le &middot; v7</small></div>
 <a data-t="port" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 17l5-6 4 3 6-8 3 4"/></svg><span class="tx">Portefeuille</span></a>
 <a data-t="val"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-5"/><circle cx="12" cy="12" r="9"/></svg><span class="tx">&Agrave; valider</span><span class="bdg hot" id="bval">0</span></a>
 <a data-t="acc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg><span class="tx">Accept&eacute;es</span><span class="bdg" id="bacc">0</span></a>
@@ -598,34 +614,62 @@ S.listings.map(l=>'<tr><td><code>'+h(l[0]).slice(0,8)+'…</code></td><td>'+n(l[
 }
 function sysAct(btn,type,id){arm(btn,()=>post('/api/action',{type:type,id:id}).then(j=>{
 if(j.err)alert(j.err);else if(j.ok&&j.cartes)alert(j.ok+' : '+j.cartes.join(' | '))}))}
-async function fiche(id){let r=await fetch('/api/card/'+id,{headers:{'X-Auth':tok}});let c=await r.json();
+async function fiche(id){
+try{
+let r=await fetch('/api/card/'+id,{headers:{'X-Auth':tok}});
+if(r.status==401){out();return}
+let c=await r.json();
 if(c.err){alert(c.err);return}
-let old=document.querySelector('.fiche');if(old)old.remove();
 let m=c.meta||{};
+let sum='';
+try{if(m.wt){let wr=await fetch('https://fr.wikipedia.org/api/rest_v1/page/summary/'+encodeURIComponent(m.wt),{headers:{'Accept':'application/json'}});if(wr.ok){let wj=await wr.json();sum=wj.extract||''}}}catch(e){}
+let old=document.querySelector('.fiche');if(old)old.remove();
 let img=m.img?'<img class="fimg" src="'+h(m.img)+'">':'<div class="fimg ph">?</div>';
-let rows='';
 function row(l,v){return v==null?'':'<div class="frow"><span>'+l+'</span><span>'+v+'</span></div>'}
-rows+=row('Rareté',rt(c.rarity)+(c.shiny?' <span class="shiny">✦ shiny</span>':''));
-rows+=row('Estimation actuelle',c.est==null?'':'<b style="color:var(--or)">'+n(c.est)+' wb</b>');
-rows+=row('Potentiel de croissance',c.pot==null?'':n(c.pot)+'/100');
-rows+=row('Recommandation du bot',c.reco?h(c.reco):'—');
-rows+=row('Exemplaires en collection',n(c.copies));
-rows+=row('Vues Wikipédia',n(c.pv??m.pv));
-rows+=row('Score de qualité',n(c.q??m.q));
-if(m.atk!=null||m.df!=null)rows+=row('Attaque / Défense',(m.atk??'—')+' / '+(m.df??'—'));
+let det='';
+det+=row('Estimation actuelle',c.est==null?'':'<b style="color:var(--or)">'+n(c.est)+' wb</b>');
+det+=row('Potentiel de croissance',c.pot==null?'':n(c.pot)+'/100');
+det+=row('Recommandation du bot',c.reco?h(c.reco):'—');
+det+=row('Exemplaires en collection',n(c.copies));
+det+=row('Vues Wikipédia (30 j)',n(c.pv??m.pv));
+det+=row('Score de qualité (Q-Score)',n(c.q??m.q));
+if(m.atk!=null||m.df!=null)det+=row('Attaque / Défense',(m.atk??'—')+' / '+(m.df??'—'));
+let wk=(c.hist||[]).filter(x=>x[0]=='weekly'&&x[2]!=null);
+let last=wk[wk.length-1],prev=wk[wk.length-2];
+let varpct=(last&&prev&&prev[2])?Math.round((last[2]-prev[2])/prev[2]*1000)/10:null;
+let lo=wk.length?Math.min.apply(null,wk.map(x=>x[3])):null;
+let hi=wk.length?Math.max.apply(null,wk.map(x=>x[4])):null;
+let nv=wk.length?wk.reduce((a,x)=>a+(x[5]||0),0):0;
 let sales=(c.sales||[]);
 let slist=sales.length?'<div class="fsec">Dernières ventes réelles</div>'+sales.map(s=>
-'<div class="frow"><span>'+(s[1]||'').slice(0,16).replace('T',' ')+'</span><span style="color:var(--acc2)">'+n(s[0])+' wb <span class="evtag">('+h(s[2]||'')+')</span></span></div>').join('')
+'<div class="frow"><span>'+(s[1]||'').slice(0,16).replace('T',' ')+'</span><span style="color:var(--acc2)">'+n(s[0])+' wb'+(s[2]?' <span class="evtag">'+h(s[2])+'</span>':'')+'</span></div>').join('')
 :'<div class="note">Aucune vente enregistrée pour cette carte.</div>';
 let wiki=m.wiki?'<a href="'+h(m.wiki)+'" target="_blank" style="color:var(--acc2);font-size:13px">Article Wikipédia ↗</a>':'';
 let d=document.createElement('div');d.className='fiche';
-d.innerHTML='<div class="fbox glass"><button class="fclose" data-close="1">✕</button>'+img+
-'<div class="fbody"><h2>'+h(c.title)+(c.shiny?' <span class="shiny">✦</span>':'')+'</h2>'+wiki+
-'<div class="fstats">'+rt(c.rarity)+'</div>'+rows+
-'<div class="fsec">Historique des prix</div><div class="sparkwrap glass" style="padding:10px"><canvas id="fchart"></canvas></div>'+
-slist+'</div></div>';
-d.onclick=e=>{if(e.target===d||e.target.closest&&e.target.closest('[data-close]'))d.remove()};
-document.body.appendChild(d);fchart(c,sales)}
+d.innerHTML='<div class="fbox glass"><button class="fclose" data-close="1">✕</button>'+
+'<div class="fcolimg">'+img+((m.atk!=null||m.df!=null)?'<div class="fad"><span>ATK <b>'+n(m.atk)+'</b></span><span>DEF <b>'+n(m.df)+'</b></span></div>':'')+'</div>'+
+'<div class="fbody"><h2>'+h(c.title)+(c.shiny?' <span class="shiny">✦ shiny</span>':'')+'</h2>'+wiki+
+'<div class="ftabs"><button class="fbtn on" data-ftab="det">Détails</button><button class="fbtn" data-ftab="mar">Marché</button></div>'+
+'<div id="fpane-det"><div class="fstats">'+rt(c.rarity)+'<span class="chip">'+n(c.copies)+' exemplaire'+(c.copies>1?'s':'')+'</span></div>'+det+
+(sum?'<div class="fsum">'+h(sum)+'</div>':'')+'</div>'+
+'<div id="fpane-mar" style="display:none"><div class="fmar">'+
+'<div><div class="l">Moyenne semaine</div><div class="v" style="color:var(--or)">'+(last?n(last[2])+' wb':'—')+'</div></div>'+
+'<div><div class="l">Variation</div><div class="v" style="color:'+(varpct==null?'var(--mut)':(varpct>=0?'var(--acc2)':'#ff9d9d'))+'">'+(varpct==null?'—':(varpct>=0?'+':'')+varpct+' %')+'</div></div>'+
+'<div><div class="l">Plus bas</div><div class="v">'+(lo==null?'—':n(lo))+'</div></div>'+
+'<div><div class="l">Plus haut</div><div class="v">'+(hi==null?'—':n(hi))+'</div></div>'+
+'<div><div class="l">Ventes</div><div class="v">'+n(nv)+'</div></div></div>'+
+'<div class="fsec">Évolution des prix</div><div class="sparkwrap glass" style="padding:10px"><canvas id="fchart"></canvas></div>'+
+slist+'</div></div></div>';
+d.onclick=e=>{
+if(e.target===d||(e.target.closest&&e.target.closest('[data-close]'))){d.remove();return}
+let tb=e.target.closest&&e.target.closest('[data-ftab]');
+if(tb){d.querySelectorAll('[data-ftab]').forEach(b=>b.classList.toggle('on',b===tb));
+d.querySelector('#fpane-det').style.display=tb.dataset.ftab=='det'?'':'none';
+d.querySelector('#fpane-mar').style.display=tb.dataset.ftab=='mar'?'':'none';
+if(tb.dataset.ftab=='mar')fchart(c,sales)}};
+document.body.appendChild(d);
+if(sum)fchart(c,sales);
+}catch(e){alert('Erreur fiche : '+e)}}
 function fchart(c,sales){let cv=document.getElementById('fchart');if(!cv)return;let dpr=window.devicePixelRatio||1;
 let w=cv.clientWidth||600,ht=120;cv.width=w*dpr;cv.height=ht*dpr;let x=cv.getContext('2d');x.scale(dpr,dpr);x.clearRect(0,0,w,ht);
 let pts=(sales||[]).map(s=>({t:new Date(s[1]).getTime(),p:s[0]})).filter(p=>p.p!=null&&p.t).sort((a,b)=>a.t-b.t);
@@ -656,5 +700,5 @@ if(tok)boot();
 
 if __name__ == "__main__":
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
-    print("Panneau v4 sur http://127.0.0.1:" + str(PORT) + " — PIN dans .env (PANEL_PIN)")
+    print("Panneau v7 sur http://127.0.0.1:" + str(PORT) + " — PIN dans .env (PANEL_PIN)")
     srv.serve_forever()
