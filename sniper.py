@@ -6,9 +6,9 @@ aucune mise, un simple log periodique. Au-dessus du portillon :
   - conditions de mise : conf >= 0.5, prix courant <= estimation x (1 - marge)
     (marge 40 % par defaut), mise <= SNIPER_MAX_BID (5 wb), mise <= solde
   - UNE seule mise par cycle, jamais deux fois sur la meme enchere (sniper_seen)
-Format du POST de mise NON CONFIRME (absent des HAR) : endpoint suppose
-POST /api/marketplace/{id}/bid {"amount": N}. Tant que SNIPER_BID_OK=1 n est pas
-ajoute dans .env, le sniper tourne en log-only (sniper_would_bid, aucun POST).
+Format du POST de mise CONFIRME par HAR (clean_ du 26-12-02 19:04) :
+POST /api/marketplace/{id}/bid {"amount": N}. Desactive avec SNIPER_BID_OK=0
+dans .env (retour en log-only sniper_would_bid, aucun POST).
 """
 import random
 import sys
@@ -27,7 +27,7 @@ SNIPER_CONF_MIN = 0.5
 SNIPER_FIN_MIN = 10
 LOOP_EVERY = 120
 LOOP_JITTER = 30
-BID_OK = ENV.get("SNIPER_BID_OK", "0") == "1"
+BID_OK = ENV.get("SNIPER_BID_OK", "1") == "1"
 _DORMANT_TS = [0.0]
 _VIDE_TS = [0.0]
 
@@ -140,7 +140,7 @@ def tick(db, session):
     if not BID_OK:
         log("would_bid", auction=aid[:8], card=cid[:8], titre=titre[:30],
             est=est["estimate"], courant=courant, mise=mise, solde=solde,
-            note="log-only : SNIPER_BID_OK=1 dans .env pour activer la mise")
+            note="log-only : SNIPER_BID_OK=0 dans .env, mise non envoyee")
         return
     if not ALLOW_WRITES:
         log("dry_run_blocked", auction=aid[:8],
@@ -168,7 +168,7 @@ def main():
         print("sniper deja en marche : cette instance s arrete")
         return
     session = make_session()
-    mode = "ACTIF (SNIPER_BID_OK=1)" if BID_OK else "log-only (format de mise non confirme)"
+    mode = "ACTIF (format de mise confirme HAR)" if BID_OK else "log-only (SNIPER_BID_OK=0)"
     print("=== Sniper V2 - " + mode + " - portillon " + str(SNIPER_SOLDE_MIN) + " wb ===")
     log("start", mode=mode, seuil=SNIPER_SOLDE_MIN, max_bid=SNIPER_MAX_BID, marge=SNIPER_MARGE)
     try:
