@@ -48,15 +48,23 @@ def nettoie(har_path):
 
 if __name__ == "__main__":
     doss = os.path.dirname(os.path.abspath(__file__))
-    har = [f for f in os.listdir(doss) if f.lower().endswith(".har") and not f.startswith("clean_")]
+    dossiers = [doss]
+    caps = os.path.join(doss, "captures")
+    if os.path.isdir(caps):
+        dossiers.append(caps)
+    har = []
+    for d in dossiers:
+        har += [os.path.join(d, f) for f in os.listdir(d)
+                if f.lower().endswith(".har") and not f.startswith("clean_")]
     if not har:
-        print("Aucun .har trouve dans : " + doss)
-        print("Mets tes fichiers .har dans ce dossier, puis relance : python nettoie_har.py")
+        print("Aucun .har trouve dans : " + doss + " (ni dans captures\\)")
+        print("Mets tes fichiers .har dans " + caps + " puis relance : python nettoie_har.py")
         sys.exit(0)
     for h in har:
         try:
-            k = nettoie(os.path.join(doss, h))
-            print("OK     " + h + " -> clean_" + h + " (" + str(k) + " secrets remplaces)")
+            k = nettoie(h)
+            print("OK     " + os.path.basename(h) + " -> clean_" + os.path.basename(h)
+                  + " (" + str(k) + " secrets remplaces)")
         except Exception as e:
             print("ERREUR " + h + " : " + str(e))
     print("")
