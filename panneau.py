@@ -30,6 +30,11 @@ LOGIN_LOCKOUT_S = 30
 _balance = {"t": 0.0, "val": None}
 _cards_cache = {"t": 0.0, "d": {}}
 _mine_cache = {"t": 0.0, "ids": None}
+# auction_id -> nombre de verifications detail consecutives sans statut fiable
+# (reseau HS, 429, 401, 404). L archivage par repli age n est decide qu apres 3
+# verifications non concluentes, pour ne pas expirer une enchere active a cause
+# d une simple coupure reseau.
+_absent_compt = {}
 
 ROBOTS_CONTINU = ("analyse_marche", "packs_auto", "ventes_auto", "sniper", "tresorie")
 ROBOTS_CHAINE = ("refresh_cookie", "historique_prix", "sales_from_history",
@@ -181,6 +186,14 @@ def reconcile_listings(db):
             else (d if isinstance(d, dict) else None)
         final = a.get("final_price") if isinstance(a, dict) else None
         st_a = a.get("status") if isinstance(a, dict) else None
+        if st_a is None:
+            # detail non concluant (panne reseau, 429, 401, 404...) : on ne conclut
+            # pas avant 3 verifications consecutives sans statut (voir _absent_compt)
+            _absent_compt[aid] = _absent_compt.get(aid, 0) + 1
+            if _absent_compt[aid] < 3:
+                continue
+        else:
+            _absent_compt.pop(aid, None)
         vendu = final is not None or st_a in ("settled_sold", "sold")
         fini = vendu or (st_a is not None and st_a != "active")
         if not fini and st_a is not None:
