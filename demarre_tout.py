@@ -33,7 +33,6 @@ def env_utf8():
     e = dict(os.environ)
     e["PYTHONIOENCODING"] = "utf-8"
     e["PYTHONUNBUFFERED"] = "1"
-    e["PYTHONUNBUFFERED"] = "1"
     return e
 
 
@@ -106,6 +105,8 @@ def main():
             os.remove("stop.txt")
         log("chaine initiale (cookie, historique, modele, flip)...")
         lancer_chaine()
+        log("chaine terminee : lancement des robots (total attendu : "
+            + str(len(ROBOTS) + 1) + " processus pythonw, cf. Get-Process)")
         procs = {s: lancer_robot(s) for s in ROBOTS}
         echecs = {s: 0 for s in ROBOTS}
         relance_lente = {}
