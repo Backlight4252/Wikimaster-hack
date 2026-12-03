@@ -1152,7 +1152,7 @@ if(!S)return;$('#nav').style.display='flex';$('#main').style.display='block';$('
 $('#bval').textContent=S.pending.length;$('#bacc').textContent=S.accepted.length;$('#bven').textContent=S.listings.length;
 $('#fwb').textContent=n(S.balance);document.title=(S.pending.length?'('+S.pending.length+') ':'')+'WikiPanneau';
 let m=$('#main');
-let top='<div class="top"><div><h2>'+TITRE[tab]+'</h2><div class="sub">'+S.robots.filter(r=>r.vivant).length+'/'+S.robots.length+' robots actifs · maj auto 5 s</div></div>'+
+let top='<div class="top"><div><h2>'+TITRE[tab]+'</h2><div class="sub">'+S.robots.filter(r=>r.vivant).length+'/'+S.robots.length+' robots actifs · maj auto 5 s</div>'+fraicheur()+'</div>'+
 '<div class="pills"><div class="pill2 rr"><div class="l">wb réels</div><div class="v">'+n(S.balance)+'</div></div>'+
 '<div class="pill2 or"><div class="l">estimé</div><div class="v">'+n(S.portfolio.total)+'</div></div>'+
 '<div class="pill2"><div class="l">cartes</div><div class="v">'+n(S.portfolio.n_cards)+'</div></div></div></div>';
