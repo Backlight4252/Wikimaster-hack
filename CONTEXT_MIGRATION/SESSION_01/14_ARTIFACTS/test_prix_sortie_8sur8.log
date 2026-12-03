@@ -1,0 +1,13 @@
+PASS  1 best_ask anti-troll (50 attendu, avant : 6) obtenu=50.0
+PASS  2 estimate market_state libelle->code SR (46.8 attendu) obtenu=46.8 source=market(SR,shiny=0,n=8)
+[20:28:39] collection_scan cartes=1 pages=1
+PASS  2bis candidates normalise 'Super Rare'->'SR' obtenu=SR
+PASS  3 floor Super Rare=30 (avant : 5) obtenu=30/floor
+PASS  4 base_price est=7 -> >=30 obtenu=30
+PASS  5 base_price est=46.75 -> 30..50 obtenu=47
+[20:28:39] listing_skip card=berncard note=carte blacklistee depuis son acceptation : retiree de la file, pas de mise en vente
+[20:28:39] collection_scan cartes=0 pages=1
+PASS  6 blacklist par titre -> refusee, aucun POST status=refusee posts_list=0
+[20:28:39] collection_scan cartes=0 pages=1
+PASS  6bis carte normale -> listee status=listed posts_list=1
+RESULTAT : 8/8
