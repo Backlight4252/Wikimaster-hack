@@ -103,11 +103,15 @@ def main():
     try:
         if os.path.exists("stop.txt"):
             os.remove("stop.txt")
-        log("chaine initiale (cookie, historique, modele, flip)...")
+        procs = {"panneau.py": lancer_robot("panneau.py")}
+        log("chaine initiale (cookie, historique, modele, flip)... "
+            "le panneau est deja up sur http://127.0.0.1:8765")
         lancer_chaine()
         log("chaine terminee : lancement des robots (total attendu : "
             + str(len(ROBOTS) + 1) + " processus pythonw, cf. Get-Process)")
-        procs = {s: lancer_robot(s) for s in ROBOTS}
+        for s in ROBOTS:
+            if s != "panneau.py":
+                procs[s] = lancer_robot(s)
         echecs = {s: 0 for s in ROBOTS}
         relance_lente = {}
         garder_eveille()
