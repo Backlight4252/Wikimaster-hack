@@ -7,7 +7,8 @@ import random
 import time
 
 from wiki_api import (ALLOW_WRITES, DRY_RUN, api_get, api_post, check_stop,
-                      connect_db, instance_unique, log, make_session)
+                      connect_db, instance_unique, log, make_session,
+                      auth_ko_recent, recharge_env)
 
 PACK_EVERY = 10 * 60
 PACK_JITTER = 90
@@ -119,6 +120,7 @@ def main():
         return
     db = connect_db()
     session = make_session()
+    _recree_ts = [0.0]
     mode = "ECRITURES AUTORISEES" if ALLOW_WRITES else "DRY_RUN (aucune ouverture reelle)"
     print(f"=== Packs auto - {mode} ===")
     bal = api_get(session, "/api/wikibidous")
@@ -132,6 +134,13 @@ def main():
             drain_packs(db, session)
         while True:
             time.sleep(PACK_EVERY + random.uniform(-PACK_JITTER, PACK_JITTER))
+            if auth_ko_recent() and time.time() - _recree_ts[0] > 120:
+                _recree_ts[0] = time.time()
+                if recharge_env():
+                    log("session_recree", note="token .env recharge + nouvelle session")
+                else:
+                    log("session_recree", note=".env inchange : nouvelle session ; si ca persiste, relance refresh_cookie.py")
+                session = make_session()
             if check_stop():
                 log("stopped", note="stop.txt : robot en pause")
                 continue

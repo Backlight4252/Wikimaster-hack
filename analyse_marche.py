@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from wiki_api import (api_get, check_stop, compute_market_state, connect_db,
                       estimate_card, instance_unique, log, make_session, now_iso,
+                      auth_ko_recent, recharge_env,
                       parse_iso)
 
 MIN_CONFIDENCE = 0.4
@@ -340,6 +341,14 @@ def main():
         else:
             balance = get_balance(session)
             if balance is None:
+                if auth_ko_recent():
+                    if recharge_env():
+                        log("session_recree", note="token .env recharge + nouvelle session")
+                    else:
+                        log("session_recree", note=".env inchange : nouvelle session ; si ca persiste, relance refresh_cookie.py")
+                    session = make_session()
+                    time.sleep(30)
+                    continue
                 log("session_expired")
                 break
             log("session_ok", balance=balance)

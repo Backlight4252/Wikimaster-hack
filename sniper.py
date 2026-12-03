@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 import wiki_api
 from wiki_api import (ALLOW_WRITES, ENV, USER_ID, api_get, api_post, check_stop,
                       connect_db, estimate_card, instance_unique, now_iso,
-                      parse_iso, make_session)
+                      parse_iso, make_session, auth_ko_recent, recharge_env)
 
 SNIPER_SOLDE_MIN = int(ENV.get("SNIPER_SOLDE_MIN", "100"))
 SNIPER_MAX_BID = int(ENV.get("SNIPER_MAX_BID", "5"))
@@ -36,6 +36,7 @@ LOOP_JITTER = 30
 # global WIKI_ALLOW_WRITES ne suffit JAMAIS a autoriser les mises.
 BID_OK = ENV.get("SNIPER_BID_OK", "0") == "1"
 _DORMANT_TS = [0.0]
+_recree_ts = [0.0]
 _VIDE_TS = [0.0]
 _VUS = set()
 DELAI_MIN_S = 45
@@ -276,6 +277,16 @@ def main():
         prochain = 0.0
         while True:
             try:
+                if auth_ko_recent() and time.time() - _recree_ts[0] > 120:
+                    # 401 recent : session morte. On relit .env (refresh_cookie.py
+                    # a pu mettre un cookie frais) et on recree la session, au lieu
+                    # de boucler sur session_ko jusqu au redemarrage.
+                    _recree_ts[0] = time.time()
+                    if recharge_env():
+                        log("session_recree", note="token .env recharge + nouvelle session")
+                    else:
+                        log("session_recree", note=".env inchange : nouvelle session ; si ca persiste, relance refresh_cookie.py")
+                    session = make_session()
                 if time.time() >= prochain:
                     if check_stop():
                         log("stopped", note="stop.txt : robot en pause")

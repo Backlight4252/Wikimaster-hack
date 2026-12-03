@@ -80,7 +80,33 @@ ACCESS_TOKEN = extract_access_token(AUTH_TOKEN)
 USER_ID = extract_user_id(AUTH_TOKEN)
 
 
+_AUTH_KO_TS = [0.0]   # ts du dernier 401 recu (session expiree)
+
+
+def auth_ko_recent(secondes=180):
+    """Vrai si une reponse 401 (session expiree) a ete recue recemment."""
+    return time.time() - _AUTH_KO_TS[0] < secondes
+
+
+def recharge_env():
+    """Relit .env et met a jour le cookie si refresh_cookie.py l a change.
+    Les drapeaux de securite (DRY_RUN / ALLOW_WRITES / SNIPER_BID_OK) restent
+    figes au demarrage du process : seul le token d authentification est recharge."""
+    global AUTH_TOKEN, ACCESS_TOKEN, USER_ID
+    env = load_env()
+    tok = env.get("WIKI_AUTH_TOKEN", "")
+    if tok and tok != AUTH_TOKEN:
+        AUTH_TOKEN = tok
+        ACCESS_TOKEN = extract_access_token(tok)
+        USER_ID = extract_user_id(tok)
+        return True
+    return False
+
+
 def make_session():
+    if auth_ko_recent(120):
+        # un 401 recemment : le .env a peut-etre ete rafraichi par refresh_cookie.py
+        recharge_env()
     s = requests.Session()
     s.headers.update({
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -254,6 +280,7 @@ def api_get(session, path, params=None):
             continue
         break
     if r.status_code == 401:
+        _AUTH_KO_TS[0] = time.time()
         log("session_failed", status=401)
         return None
     if r.status_code != 200:

@@ -16,7 +16,8 @@ from datetime import datetime, timedelta, timezone
 
 from wiki_api import (ALLOW_WRITES, DRY_RUN, ENV, USER_ID, api_get, api_post,
                       check_stop, connect_db, estimate_card, instance_unique,
-                      log, now_iso, parse_iso, make_session)
+                      log, now_iso, parse_iso, make_session,
+                      auth_ko_recent, recharge_env)
 
 MAX_CONCURRENT = 5
 AUTO_LISTE = ENV.get("AUTO_LISTE", "0") == "1"   # 1 = l algo liste seul les meilleures cartes (sans attente de ok)
@@ -588,8 +589,16 @@ def main():
         print("!! Session expiree : refais un cookie frais dans .env")
         return
     log("session_ok", balance=bal.get("balance"))
+    _recree_ts = [0.0]
     try:
         while True:
+            if auth_ko_recent() and time.time() - _recree_ts[0] > 120:
+                _recree_ts[0] = time.time()
+                if recharge_env():
+                    log("session_recree", note="token .env recharge + nouvelle session")
+                else:
+                    log("session_recree", note=".env inchange : nouvelle session ; si ca persiste, relance refresh_cookie.py")
+                session = make_session()
             if check_stop():
                 log("stopped", note="stop.txt : robot en pause (propositions conservees)")
             else:
