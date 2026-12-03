@@ -60,7 +60,9 @@ def upsert_auction(db, a):
             status=excluded.status, final_price=excluded.final_price, settled_at=excluded.settled_at,
             pageviews=excluded.pageviews, q_score=excluded.q_score""",
         (a.get("id"), a.get("card_id"), a.get("seller_id"),
-         a.get("snapshot_rarity") or a.get("rarity"), int(bool(a.get("is_shiny"))),
+         # rarete normalisee en code court ("Super Rare" -> "SR") : les cles
+         # auctions_seen/market_state restent coherentes pour best_ask/market_floor
+         rarity_code(a.get("snapshot_rarity") or a.get("rarity")), int(bool(a.get("is_shiny"))),
          a.get("base_amount"), a.get("current_bid"), dur,
          now_iso(), now_iso(), a.get("end_at"), a.get("status"),
          a.get("final_price"), a.get("settled_at"),
@@ -75,7 +77,7 @@ def settle_if_done(db, a):
     db.execute("""INSERT OR IGNORE INTO sales_cache(sale_id, card_id, final_price, settled_at,
         rarity, is_shiny, fetched_at, source) VALUES(?,?,?,?,?,?,?,'live')""",
         (a.get("id"), a.get("card_id"), price, a.get("settled_at"),
-         a.get("snapshot_rarity") or a.get("rarity"), int(bool(a.get("is_shiny"))), now_iso()))
+         rarity_code(a.get("snapshot_rarity") or a.get("rarity")), int(bool(a.get("is_shiny"))), now_iso()))
     db.commit()
 
 

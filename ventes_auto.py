@@ -137,6 +137,9 @@ def candidates(db, session, blacklist):
             t = (card.get("wikipedia_title") or card.get("title") or "").lower()
             if t and any(w in t for w in words):
                 continue
+            # rarete normalisee ("Super Rare" -> "SR") : tout l'aval (best_ask,
+            # market_floor, rarity_liq, market_state) est indexe par codes courts
+            card["rarity"] = rarity_code(card.get("rarity", "C"))
             out.append((card, bool(item.get("is_shiny"))))
         if len(items) < 50:
             break

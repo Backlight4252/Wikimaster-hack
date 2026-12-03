@@ -516,6 +516,11 @@ def estimate_card(db, card_id: str, rarity: str, is_shiny: bool = False) -> dict
     source distincte, a confiance plafonnee."""
     now = datetime.now(timezone.utc)
     ventes_reelles = "(source IS NULL OR source != 'price_history')"
+    # Normalisation d'entree : l'API collection renvoie des libelles ("Super Rare")
+    # alors que sales_cache/market_state sont indexes par codes ("SR", vu chez
+    # l'utilisateur). Sans ca, le niveau 2 (etat du marche) etait rate pour ces
+    # cartes et l'estimation tombait direct au plancher.
+    rarity = rarity_code(rarity)
 
     # Niveau 1 bis (P4) : pooling P3, gated. Il ne conduit que s'il a assez de
     # ventes propres et fraiches ; sinon la cascade historique continue.
