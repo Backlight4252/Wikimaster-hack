@@ -456,6 +456,7 @@ def _build_state():
         else:
             gain_realise += montant_v
     st["gain_realise"] = round(gain_realise, 1)
+    st["couts"] = {t: q[0] for t, q in achats_par_titre.items() if q}
     hist = db.execute("SELECT snapshot_date, total, n_cards FROM collection_value_history "
                       "ORDER BY snapshot_date DESC LIMIT 60").fetchall()
     st["portfolio"] = {"hist": hist[::-1], "total": hist[0][1] if hist else None,
@@ -537,7 +538,8 @@ def _build_state():
                                           if k not in ("ts", "event"))[:200],
                    "raw": line[:220]}
                   for line, e in entries[:200]]
-    st["notifs"] = [{"ts": _hloc(e.get("ts", "")), "msg": str(e.get("msg", "")), "type": e.get("type", "")}
+    st["notifs"] = [{"ts": _hloc(e.get("quand") or e.get("ts", "")),
+                     "msg": str(e.get("msg", "")), "type": e.get("type", "")}
                     for e in parsed if e.get("event") == "notification"][:30]
     st["opps"] = [{"event": e.get("event"), "msg": " ".join(str(v) for k, v in e.items()
                    if k not in ("ts", "event"))[:150]}
@@ -1155,11 +1157,12 @@ let human=S.human_check?'<div class="banner captcha" onclick="window.open(&quot;
 if(tab=='port'){
 m.innerHTML=top+human+hero()+
 '<div class="sparkwrap glass"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;color:var(--mut);margin-bottom:8px">Évolution (30 derniers jours)</div><canvas id="spark"></canvas></div>'+
+'<h3>Notifications du site <span class="hint">toutes les notifs reçues sur WikiMasters : ventes, enchères, échanges — heure du site</span></h3><div class="panel glass" style="max-height:320px;overflow:auto">'+(S.notifs&&S.notifs.length?S.notifs.map(x=>'<div style="padding:7px 4px;border-bottom:1px solid var(--line);font-size:12.5px"><span class="chip">'+h(x.type)+'</span> '+h(x.msg)+' <span class="hint" style="float:right">'+x.ts+'</span></div>').join(''):'<div class="empty">Aucune notification pour l\'instant — elles arrivent dès que le site en envoie.</div>')+'</div>'+
 '<h3>Top valeurs <span class="hint">estimation × copies — cartes dont le prix repose sur des ventes réelles (pooling/ventes), communes exclues ; le chip orange signale les prix peu fiables (moins de 3 ventes sur 14 jours)</span></h3><div class="panel glass">'+(S.top.length?topTable(S.top,true):'<div class="empty">Aucune carte avec une estimation basée sur des ventes réelles — le classement se remplira au fil des ventes.</div>')+'</div>'+
 '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:13px">'+
 '<div><h3>Top croissance <span class="hint">potentiel /100 le plus élevé = cartes qui devraient prendre de la valeur — à garder</span></h3><div class="panel glass">'+(S.croissance.length?topTable(S.croissance):'<div class="empty">Pas encore assez de cartes liquides.</div>')+'</div></div>'+
 '<div><h3>À vendre en priorité <span class="hint">recommandation « vendre » du bot (potentiel &lt; 40/100 ou doublon) — plus de marge de progression attendue</span></h3><div class="panel glass">'+(S.essoufflees.length?topTable(S.essoufflees):'<div class="empty">Aucune carte recommandée à la vente — tout est conservé.</div>')+'</div></div></div>'+
-'<div class="note"><b>Potentiel /100</b> = score du bot (0-100) : 30 % popularité Wikipédia (vues 30 j) + 20 % qualité (Q-score) + 20 % rareté + 20 % liquidité (ventes récentes de la rareté) + 10 % tendance du marché. Haut = garde, bas = vends. La colonne « ventes 14 j » = nombre de ventes réelles de la carte sur 2 semaines (fiabilité du prix).</div>'}
+'<div class="note"><b>Potentiel /100</b> = score du bot (0-100) : 30 % popularité Wikipédia (vues 30 j) + 20 % qualité (Q-score) + 20 % rareté + 20 % liquidité (ventes récentes de la rareté) + 10 % tendance du marché. Haut = garde, bas = vends. La colonne « ventes 14 j » = nombre de ventes réelles de la carte sur 2 semaines (fiabilité du prix).</div>';spark()}
 else if(tab=='val'){
 m.innerHTML=top+human+'<div class="note" style="margin-bottom:14px">✓ <b>Accepter</b> = la carte rejoint la file, l’algo la listera au meilleur moment (aucun délai max) · ⚡ <b>Express</b> = mise en vente immédiate 10 min · ✗ <b>Non</b> = refus définitif (blacklist par ID)</div>'+
 (S.pending.length?'':'<div class="empty glass" style="margin-top:14px"><div class="sym">✓</div>Rien à valider pour le moment.<br>Les nouvelles propositions arrivent ici automatiquement.</div>')+
@@ -1169,8 +1172,8 @@ S.pending.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tcl
 '<button class="btn gh" data-val="'+p[0]+'" data-act="ok" data-mode="express">⚡ Express</button>'+
 '<button class="btn dg" data-val="'+p[0]+'" data-act="non">✗ Non</button></div></div>').join('')}
 else if(tab=='acc'){
-let rend=p=>Math.round(((p[4]||0)-p[6])*10)/10;
-m.innerHTML=top+human+fraicheur()+'<div class="note" style="margin-bottom:14px">Ordre de passage : <b>prio manuelle</b> (▲/▼) puis <b>gain pr\u00e9vu</b> (estimation \u2212 prix de d\u00e9part ; pour les cartes tir\u00e9es de paquets, c\u2019est la valeur cr\u00e9\u00e9e depuis l\u2019acquisition) − prix de départ). Drain : 3 cartes par tick (~6 min), max 5 enchères simultanées côté serveur.</div>'+
+let rend=p=>{let c=(S.couts||{})[p[2]];return Math.round(((p[4]||0)-(c!=null?c:0))*10)/10};
+m.innerHTML=top+human+fraicheur()+'<div class="note" style="margin-bottom:14px">Ordre de passage : <b>prio manuelle</b> (▲/▼) puis <b>gain pr\u00e9vu</b> (estimation \u2212 prix d’achat ; les cartes tir\u00e9es de paquets co\u00fbtent 0 wb, donc l’estimation enti\u00e8re est du gain). Drain : 3 cartes par tick (~6 min), max 5 enchères simultanées côté serveur.</div>'+ 1) Graphique invisible : spark() n etait jamais appelee apres le rendu de l onglet portefeuille (seulement sur resize) -> canvas vide ; appelee au rendu. 2) Fil Notifications du site dans la page d accueil (st.notifs existait mais n etait jamais affiche) + heure du site (quand=created_at, convertie en heure locale) au lieu de l heure de traitement. 3) Gain prevu file acceptee : estimation - prix d achat (flux_wb achat non consomme) ; cartes gratuites (paquets) = estimation entiere. 4) Sniper V2 : mise PLANIFIEE 15 s avant la fin (sniper_plan, boucle 3 s), re-verifiee a T (statut, temps restant > 8 s, surenchere recalculee, marge, plafond) ; 409 'enchere terminee' traite en cible_perimee au lieu d une erreur ; scan min 45 s pour laisser la place au plan. Teste sandbox : sniper 6/6, panneau gain_realise + couts + page servie, conversion horaire verifiee en TZ Paris)
 '<div class="note" style="margin-bottom:10px"><span class="chip" style="color:var(--or)" id="nxt">prochaine mise en vente au prochain tick (~6 min)</span></div>'+(S.accepted.length?'':'<div class="empty glass"><div class="sym">⏳</div>File vide — accepte des cartes dans « À valider ».</div>')+
 S.accepted.map((p,i)=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+timg(p[1])+h(p[2])+((p[3]=='L'||(S.shiny_ids||{})[p[0]])?' <span class="shiny">✦</span>':'')+'</div>'+
 '<div class="det"><span class="chip" style="color:var(--acc2);font-weight:700">#'+(i+1)+'</span><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">départ '+n(p[6])+' wb</span><span class="chip" style="color:'+(rend(p)>=0?'var(--acc2)':'#ff9d9d')+'">gain pr\u00e9vu '+(rend(p)>=0?'+':'')+n(rend(p))+' wb</span><span class="chip">depuis '+(p[8]||'').slice(11,16)+'</span>'+(p[9]>0?'<span class="chip" style="color:var(--or)">prio manuelle</span>':'')+'</div></div>'+

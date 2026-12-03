@@ -552,7 +552,8 @@ def check_notifications(session):
             if mp:
                 extra["prix"] = float(mp.group(1).replace(",", "."))
         log("notification", id=nid[:10],
-            type=tp, msg=(tit + " | " + msg)[:110], **extra)
+            type=tp, msg=(tit + " | " + msg)[:110],
+            quand=str(n.get("created_at") or ""), **extra)
 
 
 def main():
