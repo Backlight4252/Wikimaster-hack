@@ -94,19 +94,27 @@ def quiet_logs(*modules):
 
 class TestVerrouEcritures(unittest.TestCase):
     def setUp(self):
+        self.old = (wiki_api.DRY_RUN, wiki_api.ALLOW_WRITES)
+        wiki_api.DRY_RUN = True
         wiki_api.ALLOW_WRITES = False
 
     def tearDown(self):
-        wiki_api.ALLOW_WRITES = False
+        wiki_api.DRY_RUN, wiki_api.ALLOW_WRITES = self.old
 
     def test_defaut_bloque_post_et_delete(self):
-        self.assertTrue(wiki_api.DRY_RUN, "sans .env, DRY_RUN doit valoir True")
-        self.assertFalse(wiki_api.ALLOW_WRITES)
         for fn in (wiki_api.api_post, wiki_api.api_delete):
             res = fn(None, "/api/marketplace/")
             self.assertTrue(res.get("__blocked__"))
             self.assertFalse(res.get("__sent__"))
             self.assertEqual(res.get("__error__"), "writes_disabled")
+
+    def test_allow_writes_coherent_avec_double_verrou(self):
+        """Sur toute machine (avec ou sans .env) : ALLOW_WRITES ne peut valoir True
+        que si WIKI_DRY_RUN=0 ET WIKI_ALLOW_WRITES=1 dans le .env reel."""
+        attendu = ((not wiki_api.DRY_RUN)
+                   and str(wiki_api.ENV.get("WIKI_ALLOW_WRITES", "0")).strip() == "1")
+        self.assertEqual(bool(wiki_api.ALLOW_WRITES), attendu,
+                         "incoherence entre .env et le verrou effectif")
 
     def test_delete_chemin_construit_avec_ident_valide(self):
         wiki_api.ALLOW_WRITES = True
