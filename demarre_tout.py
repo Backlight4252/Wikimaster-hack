@@ -48,6 +48,21 @@ def lancer_chaine():
         log("chaine : " + script + " termine")
 
 
+def panneau_up():
+    """True si un panneau repond deja sur 127.0.0.1:8765 (arret propre laisse
+    le panneau tourner : on l'adopte au lieu d'en lancer un second)."""
+    import socket
+    s = socket.socket()
+    s.settimeout(1.0)
+    try:
+        s.connect(("127.0.0.1", 8765))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
 def lancer_robot(script):
     f = open(script.replace(".py", ".log"), "a", encoding="utf-8", buffering=1)
     try:
@@ -103,9 +118,12 @@ def main():
     try:
         if os.path.exists("stop.txt"):
             os.remove("stop.txt")
-        procs = {"panneau.py": lancer_robot("panneau.py")}
-        log("chaine initiale (cookie, historique, modele, flip)... "
-            "le panneau est deja up sur http://127.0.0.1:8765")
+        if panneau_up():
+            procs = {"panneau.py": None}
+            log("panneau deja up : conserve (pas de double lancement)")
+        else:
+            procs = {"panneau.py": lancer_robot("panneau.py")}
+        log("chaine initiale (cookie, historique, modele, flip)...")
         lancer_chaine()
         log("chaine terminee : lancement des robots (total attendu : "
             + str(len(ROBOTS) + 1) + " processus pythonw, cf. Get-Process)")
@@ -135,6 +153,8 @@ def main():
                 derniere = time.time()
             for s in ROBOTS:
                 p = procs[s]
+                if p is None:
+                    continue
                 if p.poll() is None:
                     echecs[s] = 0
                     continue
