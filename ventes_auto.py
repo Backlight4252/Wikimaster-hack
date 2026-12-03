@@ -14,8 +14,10 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-from wiki_api import (ALLOW_WRITES, DRY_RUN, ENV, USER_ID, api_get, api_post,
+from wiki_api import (ALLOW_WRITES, DRY_RUN, ENV, RARITY_FLOOR, USER_ID,
+                      api_get, api_post,
                       check_stop, connect_db, estimate_card, instance_unique,
+                      rarity_code,
                       log, now_iso, parse_iso, make_session,
                       auth_ko_recent, recharge_env)
 
@@ -63,9 +65,19 @@ def market_floor(db, rarity):
 
 
 def best_ask(db, rarity):
-    row = db.execute("""SELECT MIN(base_amount) FROM auctions_seen
-        WHERE status='active' AND rarity=? AND base_amount IS NOT NULL""", (rarity,)).fetchone()
-    return row[0] if row and row[0] else None
+    """Reference de concurrence ROBUSTE : percentile 25 des prix de depart des
+    encheres actives de la rarete, apres retrait des trolls. L'ancien MIN seul
+    suivait l'enchere la plus basse du moment : une seule enchere a 6 wb tirait
+    NOS prix a ~6 (Porsche 959 Super Rare vendue 6 wb, marche a ~55)."""
+    rows = db.execute("""SELECT base_amount FROM auctions_seen
+        WHERE status='active' AND rarity=? AND base_amount IS NOT NULL
+        ORDER BY base_amount""", (rarity,)).fetchall()
+    vals = sorted(float(r[0]) for r in rows if r[0])
+    if not vals:
+        return None
+    med = vals[len(vals) // 2]
+    solides = [v for v in vals if v >= 0.4 * med] or vals
+    return solides[max(0, int(0.25 * (len(solides) - 1)))]
 
 
 def pick_duration(db, rarity):
@@ -86,6 +98,11 @@ def rarity_liq(db, rarity):
 def compute_base_price(db, est, rarity):
     est_v = est["estimate"] * STRAT_FACTOR.get(STRATEGY, 1.0)
     floor = market_floor(db, rarity)
+    # plancher absolu par rarete (code normalise : "Super Rare" -> "SR" = 30 wb) :
+    # aucune carte ne part plus en dessous, meme sans donnee modele
+    rar_floor = RARITY_FLOOR.get(rarity_code(rarity))
+    if rar_floor:
+        floor = max(floor or 0, rar_floor)
     fails = db.execute("SELECT fails FROM rarity_fails WHERE rarity=?",
                        (rarity,)).fetchone()
     if floor and fails and fails[0] >= 2:
@@ -210,17 +227,19 @@ def sales_tick(db, session):
             db.commit()
             log("auto_ok", n=n_auto,
                 note="mode auto : meilleures propositions acceptees sans attente de ok")
-    acc = db.execute("""SELECT id, card_id, base_price, duration_min, is_shiny FROM proposals
+    acc = db.execute("""SELECT id, card_id, base_price, duration_min, is_shiny, title FROM proposals
                      WHERE status='accepted'
                      ORDER BY COALESCE(prio,0) DESC, (COALESCE(est,0)-base_price) DESC LIMIT ?""",
                      (MAX_CONCURRENT,)).fetchall()
+    mots_bl = [b.lower() for b in blacklist if len(b) >= 3]
     if acc:
         slots = free_slots(db, session)
         own = owned_map(session)
-        for pid, cid, price, dur, shiny in acc:
+        for pid, cid, price, dur, shiny, titre in acc:
             if slots <= 0:
                 break
-            if cid in blacklist:
+            t_bl = (titre or "").lower()
+            if cid in blacklist or (t_bl and any(w in t_bl for w in mots_bl)):
                 # blacklistee APRES son acceptation : on ne la vend pas (la
                 # blacklist n'etait verifiee qu'a la generation des propositions)
                 db.execute("UPDATE proposals SET status='refusee' WHERE id=?", (pid,))

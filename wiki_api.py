@@ -29,7 +29,25 @@ CONF_N_MAX = 5               # nb de ventes pour une confiance maximale
 POOLING_MIN_CONF = 0.4       # gate P4 : le pooling ne conduit qu'au-dessus
 POOLING_TTL = 600.0          # re-entrainement du modele pooling au plus toutes les 10 min
 RARITY_FLOOR = {"C": 5, "PC": 10, "R": 20, "SR": 30, "UR": 50, "L": 200}
-ASK_DISCOUNT = 0.5
+# Le site renvoie/affiche des libelles ("Super Rare") que la base peut stocker
+# tels quels : sans alias, RARITY_FLOOR["Super Rare"] tombait sur le defaut 5
+# et une Super Rare pouvait etre listee 6 wb (vu chez l utilisateur, Porsche 959).
+RARITY_ALIAS = {
+    "common": "C", "commun": "C",
+    "uncommon": "PC", "peu commun": "PC",
+    "rare": "R",
+    "super rare": "SR", "super-rare": "SR", "s.rare": "SR",
+    "ultra rare": "UR", "ultra-rare": "UR", "u.rare": "UR",
+    "legendary": "L", "legendaire": "L",
+}
+
+
+def rarity_code(rarity):
+    """Normalise un libelle de rarete (site ou code court) vers le code court."""
+    r = str(rarity or "").strip()
+    return RARITY_ALIAS.get(r.lower(), r)
+
+ASK_DISCOUNT = 0.85
 _pooling_cache = {"model": None, "t": 0.0}
 
 
@@ -575,8 +593,9 @@ def estimate_card(db, card_id: str, rarity: str, is_shiny: bool = False) -> dict
     if h:
         return h
 
-    # Niveau 3 : plancher
-    return {"estimate": RARITY_FLOOR.get(rarity, 5), "source": "floor", "confidence": 0.1}
+    # Niveau 3 : plancher (code de rarete normalise : "Super Rare" -> "SR")
+    return {"estimate": RARITY_FLOOR.get(rarity_code(rarity), 5),
+            "source": "floor", "confidence": 0.1}
 
 
 def compute_market_state(db):

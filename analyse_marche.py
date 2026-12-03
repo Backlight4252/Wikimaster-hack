@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from wiki_api import (api_get, check_stop, compute_market_state, connect_db,
                       estimate_card, instance_unique, log, make_session, now_iso,
-                      auth_ko_recent, recharge_env,
+                      auth_ko_recent, recharge_env, rarity_code,
                       parse_iso)
 
 MIN_CONFIDENCE = 0.4
@@ -191,7 +191,7 @@ def rarity_trend(db, rarity, shiny):
 def potential_score(pv, q, rarity, shiny, liq, trend):
     pv_score = min(1.0, math.log10(max(pv or 0, 0) + 1) / 4.0)
     q_s = min(1.0, (q or 0) / 100.0)
-    r = min(1.0, RARITY_PTS.get(rarity, 0.3) + (0.1 if shiny else 0.0))
+    r = min(1.0, RARITY_PTS.get(rarity_code(rarity), 0.3) + (0.1 if shiny else 0.0))
     return round(100 * (0.30 * pv_score + 0.20 * q_s + 0.20 * r + 0.20 * liq + 0.10 * trend), 1)
 
 
