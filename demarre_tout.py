@@ -17,6 +17,7 @@ ROBOTS = ("analyse_marche.py", "packs_auto.py", "ventes_auto.py",
 CHAINE = ("refresh_cookie.py", "historique_prix.py", "sales_from_history.py",
           "entrainer_modele.py", "flip_scan.py", "analyse_horaire.py")
 MAX_CRASH = 3
+REFRESH_COOKIE_EVERY = 90 * 60   # les tokens du site vivent ~2 h : cookie seul re-renouvelle toutes les 90 min
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
 
@@ -48,6 +49,21 @@ def lancer_chaine():
         log("chaine : " + script + " termine")
 
 
+def panneau_up():
+    """True si un panneau repond deja sur 127.0.0.1:8765 (arret propre laisse
+    le panneau tourner : on l'adopte au lieu d'en lancer un second)."""
+    import socket
+    s = socket.socket()
+    s.settimeout(1.0)
+    try:
+        s.connect(("127.0.0.1", 8765))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
 def lancer_robot(script):
     f = open(script.replace(".py", ".log"), "a", encoding="utf-8", buffering=1)
     try:
@@ -57,6 +73,17 @@ def lancer_robot(script):
         f.close()
     log("lancement " + script + " (pid " + str(p.pid) + ")")
     return p
+
+
+def lancer_refresh_cookie():
+    f = open("refresh_cookie_chaine.log", "a", encoding="utf-8", buffering=1)
+    try:
+        rc = subprocess.run([sys.executable, "refresh_cookie.py"], stdout=f,
+                            stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
+                            env=env_utf8()).returncode
+    finally:
+        f.close()
+    log("refresh cookie periodique termine (code " + str(rc) + ")")
 
 
 def purger_logs():
@@ -103,18 +130,29 @@ def main():
     try:
         if os.path.exists("stop.txt"):
             os.remove("stop.txt")
+        if panneau_up():
+            procs = {"panneau.py": None}
+            log("panneau deja up : conserve (pas de double lancement)")
+        else:
+            procs = {"panneau.py": lancer_robot("panneau.py")}
         log("chaine initiale (cookie, historique, modele, flip)...")
         lancer_chaine()
         log("chaine terminee : lancement des robots (total attendu : "
             + str(len(ROBOTS) + 1) + " processus pythonw, cf. Get-Process)")
-        procs = {s: lancer_robot(s) for s in ROBOTS}
+        for s in ROBOTS:
+            if s != "panneau.py":
+                procs[s] = lancer_robot(s)
         echecs = {s: 0 for s in ROBOTS}
         relance_lente = {}
         garder_eveille()
         derniere = time.time()
+        dernier_refresh = time.time()
         while True:
             time.sleep(60)
             garder_eveille()
+            if time.time() - dernier_refresh >= REFRESH_COOKIE_EVERY:
+                lancer_refresh_cookie()
+                dernier_refresh = time.time()
             if os.path.exists("stop.txt"):
                 os.remove("stop.txt")
                 for s, p in procs.items():
@@ -129,8 +167,11 @@ def main():
                 log("chaine periodique (6 h)...")
                 lancer_chaine()
                 derniere = time.time()
+                dernier_refresh = time.time()
             for s in ROBOTS:
                 p = procs[s]
+                if p is None:
+                    continue
                 if p.poll() is None:
                     echecs[s] = 0
                     continue
