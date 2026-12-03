@@ -2,8 +2,14 @@
 tout l excedent peut etre envoye au compte cible (drain).
 DESACTIVE PAR DEFAUT : il faut WIKI_DRY_RUN=0 ET WIKI_ALLOW_WRITES=1 ET
 TREASURY_AUTO=1 dans .env. Un seul opt-in (le verrou global) ne suffit jamais.
-Avant chaque envoi, les trades deja en attente sont verifies ; si l'etat du
-serveur est illisible, aucun envoi (fail-closed)."""
+Avant chaque envoi, l'etat des trades est lu pour securite : s'il est
+illisible, aucun envoi (fail-closed). En revanche les echanges deja en
+attente N'EMPÊCHENT PLUS l'envoi de l'excedent courant : le site deduit
+les wb a la creation de l'echange (prouve : solde 174 -> trade 74 ->
+solde relu 100), donc plusieurs echanges en attente ne peuvent pas
+sur-envoyer ; chaque trade ne part que sur l'excedent reellement dispo
+(demande utilisateur : tout le surplus au-dessus de 100 part, doublons
+acceptes)."""
 import random
 import time
 
@@ -65,11 +71,12 @@ def tick(session):
         log("fail_closed", note="trades en attente illisibles : aucun envoi par precaution")
         return session
     if n > 0:
-        log("trade_en_cours", n=n, solde=solde, excedent=ex,
-            note=str(n) + " echange(s) en attente d ACCEPTATION par " + transferts.CIBLE
-            + " : aucun nouvel envoi tant que ce(s) echange(s) n est (ne sont) pas accepte(s) "
-            + "- ouvre le compte cible et accepte les echanges")
-        return session
+        # verrou supprime (demande utilisateur) : le site deduit les wb a la
+        # creation de l'echange, l'excedent courant est donc toujours dispo.
+        # On logge juste pour suivre les echanges en attente d'acceptation.
+        log("trades_en_attente", n=n, solde=solde, excedent=ex,
+            note=str(n) + " echange(s) en attente d acceptation par " + transferts.CIBLE
+            + " : envoi de l excedent courant quand meme")
     log("drain", solde=solde, excedent=ex, dest=transferts.CIBLE)
     transferts.simule_ou_envoie(session, [], ex, True)
     apres = transferts.solde_wb(session)
