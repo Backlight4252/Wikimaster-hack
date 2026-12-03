@@ -19,47 +19,61 @@ NOMS = {"analyse_marche.py": "Analyse marche", "packs_auto.py": "Packs",
 MAX_VIE = 12 * 3600
 
 CSS = """
-:root{--bg:#0b1220;--card:rgba(19,28,46,.75);--line:rgba(120,150,200,.18);--txt:#e6edf7;--mut:#8ba0bd;--acc:#4cc9f0;--ok:#2ecf7f;--warn:#f5a524;--bad:#ff5d5d}
+
+:root{--bg:#0a0c0d;--card:#111518;--line:rgba(255,255,255,.08);--txt:#e9edef;--mut:#93a0a8;
+--acc:#ffb02e;--acc-soft:rgba(255,176,46,.12);--up:#3fd68c;--warn:#ffb02e;--bad:#ff5d5d;
+--font-d:'Bahnschrift','DIN Alternate','Franklin Gothic Medium','Trebuchet MS',sans-serif;
+--font-m:'Cascadia Mono','Cascadia Code',ui-monospace,'SF Mono',Consolas,monospace}
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:radial-gradient(1200px 600px at 80% -10%,rgba(123,92,255,.18),transparent),
-     radial-gradient(900px 500px at -10% 110%,rgba(76,201,240,.14),transparent),#0b1220;
-     color:var(--txt);font-family:'Segoe UI',system-ui,sans-serif;padding:26px 18px}
+html{color-scheme:dark;scrollbar-color:#2b3237 #0a0c0d}
+body{background:radial-gradient(900px 520px at 88% -10%,rgba(255,176,46,.06),transparent 62%),
+     radial-gradient(760px 480px at -8% 108%,rgba(63,214,140,.045),transparent 60%),#0a0c0d;
+     color:var(--txt);font-family:var(--font-d);padding:26px 18px;font-variant-numeric:tabular-nums}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button{touch-action:manipulation}
+@media(prefers-reduced-motion:reduce){*{animation-duration:1ms!important;animation-iteration-count:1!important;transition-duration:1ms!important}}
 .wrap{max-width:1060px;margin:0 auto}
-h1{font-size:27px;background:linear-gradient(90deg,#e6edf7,#4cc9f0,#7b5cff);-webkit-background-clip:text;background-clip:text;color:transparent}
+h1{font-size:22px;font-weight:700;text-transform:uppercase;letter-spacing:2px}
+h1 b{color:var(--acc)}
 .sub{color:var(--mut);font-size:12.5px;margin-top:4px}
 .pill{display:inline-flex;align-items:center;gap:8px;padding:7px 16px;border-radius:999px;font-weight:600;font-size:13px}
-.pill.ok{background:rgba(46,207,127,.12);color:var(--ok);border:1px solid rgba(46,207,127,.4)}
+.pill.ok{background:rgba(63,214,140,.12);color:var(--up);border:1px solid rgba(63,214,140,.4)}
 .pill.bad{background:rgba(255,93,93,.12);color:var(--bad);border:1px solid rgba(255,93,93,.4)}
 .pill b{width:9px;height:9px;border-radius:50%;background:currentColor;animation:pulse 1.6s infinite}
 @keyframes pulse{0%{box-shadow:0 0 0 0 currentColor}70%{box-shadow:0 0 0 9px transparent}100%{box-shadow:0 0 0 0 transparent}}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-top:16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;backdrop-filter:blur(6px);transition:transform .15s,box-shadow .15s}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;transition:transform .15s,box-shadow .15s}
 .card:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(0,0,0,.35)}
-.kpi .v{font-size:27px;font-weight:800}.kpi .l{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:1.2px;margin-bottom:6px}.kpi .d{color:var(--mut);font-size:12px;margin-top:5px;line-height:1.45}
-h2{font-size:14px;text-transform:uppercase;letter-spacing:1.6px;color:var(--mut);margin:26px 0 4px}
+.kpi .v{font-family:var(--font-m);font-size:26px;font-weight:600}.kpi .l{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:1.2px;margin-bottom:6px}.kpi .d{color:var(--mut);font-size:12px;margin-top:5px;line-height:1.45}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:1.6px;color:var(--mut);margin:26px 0 4px;border-left:3px solid var(--acc);padding-left:10px}
 .exp{color:var(--mut);font-size:12px;margin-bottom:10px;line-height:1.5}
-.robot{display:flex;align-items:center;gap:13px;background:var(--card);border:1px solid var(--line);border-radius:13px;padding:11px 15px;margin-bottom:9px}
+.robot{display:flex;align-items:center;gap:13px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px 15px;margin-bottom:9px}
 .robot .dot{width:10px;height:10px;border-radius:50%;animation:pulse 1.8s infinite;flex-shrink:0}
 .robot .nm{font-weight:600;min-width:140px}.robot .st{font-size:12px;min-width:170px;color:var(--mut)}
-.robot .lg{color:var(--mut);font-size:12.5px;font-family:Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
-table{width:100%;border-collapse:collapse;background:var(--card);border-radius:13px;overflow:hidden;backdrop-filter:blur(6px)}
-th{text-align:left;color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:1px;padding:10px 12px;border-bottom:1px solid var(--line)}
-td{padding:9px 12px;border-bottom:1px solid rgba(120,150,200,.1);font-size:13.5px}
+.robot .lg{color:var(--mut);font-size:12px;font-family:var(--font-m);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+table{width:100%;border-collapse:collapse;background:var(--card);border-radius:12px;overflow:hidden}
+th{text-align:left;color:var(--mut);font-size:10.5px;text-transform:uppercase;letter-spacing:1px;padding:10px 12px;border-bottom:1px solid var(--line)}
+td{padding:9px 12px;border-bottom:1px solid rgba(255,255,255,.05);font-size:13.5px}
 tr:last-child td{border-bottom:none}
-code{background:#070d18;border:1px solid var(--line);border-radius:5px;padding:2px 7px;color:var(--acc)}
+code{background:#07090b;border:1px solid var(--line);border-radius:5px;padding:2px 7px;color:var(--acc);font-family:var(--font-m)}
 .badge{display:inline-block;padding:2px 9px;border-radius:6px;font-size:11px;font-weight:700}
-.r-C{background:#2f3b52;color:#aebdd6}.r-PC{background:#1e3a5f;color:#7cc4ff}.r-R{background:#3b2a63;color:#c9a6ff}.r-SR{background:#5c3a12;color:#ffb84d}.r-L{background:#5f4a10;color:#ffd700}
-.bar{height:20px;background:linear-gradient(90deg,#4cc9f0,#7b5cff);border-radius:6px;min-width:3px;box-shadow:0 2px 10px rgba(76,201,240,.3)}
+.r-C{background:rgba(154,165,160,.15);color:#b8c2bd}.r-PC{background:rgba(88,166,255,.14);color:#7cb8ff}
+.r-R{background:rgba(63,214,140,.14);color:#8fe9bc}.r-SR{background:rgba(176,108,255,.16);color:#c9a0ff}
+.r-UR{background:rgba(255,140,66,.15);color:#ffa76b}.r-L{background:rgba(255,176,46,.2);color:#ffd27a}
+.bar{height:20px;background:linear-gradient(90deg,#c98a1b,#ffb02e);border-radius:6px;min-width:3px;box-shadow:0 2px 10px rgba(255,176,46,.25)}
 .barrow{display:flex;align-items:center;gap:10px;margin-bottom:7px;font-size:12.5px}
-.barrow .d{color:var(--mut);min-width:74px}.barrow .n{min-width:64px;text-align:right;font-weight:600}
-.console{background:#070d18;border:1px solid var(--line);border-radius:13px;padding:12px 14px;font-family:Consolas,monospace;font-size:12.5px;color:#9fd6a8}
+.barrow .d{color:var(--mut);min-width:74px}.barrow .n{min-width:64px;text-align:right;font-weight:600;font-family:var(--font-m)}
+.console{background:#07090b;border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-family:var(--font-m);font-size:12px;color:#e0d0a4}
 .console div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.snipe{display:flex;gap:12px;align-items:center;background:rgba(245,165,36,.06);border:1px solid rgba(245,165,36,.3);border-radius:13px;padding:10px 15px;margin-bottom:8px;font-size:13.5px}
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{min-width:0}
+.snipe{display:flex;flex-wrap:wrap;gap:12px;align-items:center;background:rgba(255,176,46,.06);border:1px solid rgba(255,176,46,.3);border-radius:12px;padding:10px 15px;margin-bottom:8px;font-size:13.5px}
 .legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:8px}
 .legend span{font-size:11.5px;color:var(--mut)}
 .legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
 .leg2{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
 .foot{color:var(--mut);font-size:11.5px;margin-top:24px;text-align:center;line-height:1.6}
+@media(max-width:480px){.robot{flex-wrap:wrap}.robot .nm,.robot .st{min-width:0}}
 """
 
 JS = """
@@ -96,8 +110,8 @@ function maj(d){
       return '<tr><td>' + e(x.titre) + '</td><td>' + badge(x.rar) + '</td><td>' + e(x.est) +
         '</td><td>' + e(x.conf) + '</td><td><b>' + e(x.prix) + ' wb</b></td><td>' + e(x.dur) +
         ' min</td><td>' + e(x.score) + '</td><td><code>ok ' + e(x.prefix) + '</code></td></tr>';}).join('');
-    pr.innerHTML = '<table><tr><th>Carte</th><th>Rareté</th><th>Estimation</th><th>Confiance</th>' +
-      '<th>Prix départ</th><th>Durée</th><th>Score</th><th>Action</th></tr>' + rows + '</table>' +
+    pr.innerHTML = '<div class="twrap"><table><tr><th>Carte</th><th>Rareté</th><th>Estimation</th><th>Confiance</th>' +
+      '<th>Prix départ</th><th>Durée</th><th>Score</th><th>Action</th></tr>' + rows + '</table></div>' +
       (d.histst ? '<div class="sub" style="margin-top:6px">Historique : ' + e(d.histst) + '</div>' : '');
   } else {
     pr.innerHTML = '<div class="card sub">Aucune proposition en attente — la file se remplit seule ' +
@@ -112,7 +126,7 @@ function maj(d){
     var mx = Math.max.apply(null, d.valhist.map(function(v){return v.t;})) || 1;
     c.innerHTML = d.valhist.map(function(v){
       return '<div class="barrow"><span class="d">' + e(v.d) + '</span><div class="bar" style="width:' +
-        Math.max(3, Math.round(430 * v.t / mx)) + 'px"></div><span class="n">' + e(v.t) + ' wb</span></div>';}).join('');
+        Math.max(1, Math.round(96 * v.t / mx)) + '%"></div><span class="n">' + e(v.t) + ' wb</span></div>';}).join('');
   } else { c.innerHTML = '<div class="card sub">Pas encore d\\'historique.</div>'; }
   document.getElementById('watch').innerHTML = d.watch.length
     ? '<div class="leg2">' + d.watch.map(function(x){
@@ -120,8 +134,8 @@ function maj(d){
           '" style="margin:3px;padding:6px 11px;font-size:12px">' + e(x.titre) + ' · ' + e(x.est) + ' wb</span>';}).join('') + '</div>'
     : '<div class="card sub">Aucune carte proche du seuil.</div>';
   document.getElementById('top').innerHTML =
-    '<table><tr><th>Carte</th><th>Rareté</th><th>Estimation</th></tr>' + d.top.map(function(x){
-      return '<tr><td>' + e(x.titre) + '</td><td>' + badge(x.rar) + '</td><td><b>' + e(x.est) + ' wb</b></td></tr>';}).join('') + '</table>';
+    '<div class="twrap"><table><tr><th>Carte</th><th>Rareté</th><th>Estimation</th></tr>' + d.top.map(function(x){
+      return '<tr><td>' + e(x.titre) + '</td><td>' + badge(x.rar) + '</td><td><b>' + e(x.est) + ' wb</b></td></tr>';}).join('') + '</table></div>';
   document.getElementById('log').innerHTML = d.log.map(function(l){return '<div>' + e(l) + '</div>';}).join('');
 }
 function charger(){
@@ -173,9 +187,9 @@ def collecter():
         except OSError:
             age = 9999.0
         if age < 10:
-            dot, st = "#2ecf7f", "actif"
+            dot, st = "#3fd68c", "actif"
         elif age < 60:
-            dot, st = "#f5a524", "au repos (pause normale)"
+            dot, st = "#ffb02e", "au repos (pause normale)"
         else:
             dot, st = "#ff5d5d", "silencieux — verifier lanceur.log"
         lignes = tail(log, 1)
@@ -260,7 +274,7 @@ SHELL = """<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>WikiMasters — Dashboard</title><style>__CSS__</style></head><body>
 <div class="wrap">
-<h1>🎴 WikiMasters — tableau de bord</h1>
+<h1>🎴 <b>WikiMasters</b> — tableau de bord</h1>
 <div class="sub" id="cd"></div>
 <div id="gen" class="sub"></div>
 <div style="margin-top:12px"><span id="pill" class="pill bad"><b></b> …</span>
@@ -270,9 +284,9 @@ SHELL = """<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
 <div class="exp">Pastille verte = a écrit il y a moins de 10 min (actif). Orange = pause normale
 (attente de régénération des packs, boucle lente). Rouge = aucune écriture depuis 1 h : regarde
 le journal du lanceur en bas de page. La ligne grise est la dernière action de chaque robot.</div>
-<div class="legend"><span><i style="background:#2ecf7f"></i>actif &lt; 10 min</span>
-<span><i style="background:#f5a524"></i>repos &lt; 1 h</span>
-<span><i style="background:#ff5d5d"></i>silencieux &gt; 1 h</span></div>
+<div class="legend"><span><i style="background:var(--up)"></i>actif &lt; 10 min</span>
+<span><i style="background:var(--warn)"></i>repos &lt; 1 h</span>
+<span><i style="background:var(--bad)"></i>silencieux &gt; 1 h</span></div>
 <div id="robots"></div>
 <h2>🎯 Snipes en cours (enchères finissant &lt; 15 min)</h2>
 <div class="exp">Enchères sur le point de se terminer dont le prix actuel est sous 50% de
