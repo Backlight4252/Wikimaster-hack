@@ -13,7 +13,9 @@ from wiki_api import ALLOW_WRITES, ENV, api_get, check_stop, instance_unique, ma
 
 RESERVE = int(ENV.get("TRANSFERT_RESERVE", "100"))
 TREASURY_AUTO = ENV.get("TREASURY_AUTO", "0") == "1"
-LOOP_EVERY = 4 * 60
+# Sonde rapide : apres chaque vente reussie, l excedent part en ~90 s au lieu
+# de rester jusqu a 6 min sur le compte principal.
+LOOP_EVERY = 90
 
 
 def log(event, **kw):
@@ -63,7 +65,10 @@ def tick(session):
         log("fail_closed", note="trades en attente illisibles : aucun envoi par precaution")
         return session
     if n > 0:
-        log("trade_en_cours", n=n, note="un transfert attend deja : pas de doublon")
+        log("trade_en_cours", n=n, solde=solde, excedent=ex,
+            note=str(n) + " echange(s) en attente d ACCEPTATION par " + transferts.CIBLE
+            + " : aucun nouvel envoi tant que ce(s) echange(s) n est (ne sont) pas accepte(s) "
+            + "- ouvre le compte cible et accepte les echanges")
         return session
     log("drain", solde=solde, excedent=ex, dest=transferts.CIBLE)
     transferts.simule_ou_envoie(session, [], ex, True)
@@ -103,7 +108,7 @@ def main():
                         ko_consecutifs = 0
             except Exception as e:
                 log("erreur", detail=str(e)[:140])
-            time.sleep(LOOP_EVERY + random.uniform(-120, 120))
+            time.sleep(LOOP_EVERY + random.uniform(-20, 20))
     except KeyboardInterrupt:
         log("stopped")
 
