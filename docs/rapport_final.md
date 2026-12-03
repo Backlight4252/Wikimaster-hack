@@ -41,6 +41,50 @@ a donc été **revérifiée dans le code courant** avant correction.
   compteur réarmé si le serveur répond « active ».
 - AUD-07 (partiel) : sniper réserve + trésorerie plafond renforcés (voir 4).
 
+### Phase 3 bis — P2 restants de l'audit ( seconde passe)
+
+Tous les points P2/P3 de l'audit (AUD-13 à AUD-32) ont ensuite été traités :
+
+- **AUD-15** : `entrainer_modele` restructuré en fonctions + `main()` + garde
+  `__main__` ; validation temporelle 80/20 (MdAPE en prix + baseline médiane) ;
+  confiance **calibrée sur l'erreur mesurée** (0.5 − MdAPE, bornée), consommée
+  par `_hedonic_estimate()` au lieu des constantes 0.2/0.35.
+- **AUD-16** : `approve()` / `reject()` exigent une correspondance unique ; un
+  préfixe ambigu ne touche aucune carte et liste les candidates.
+- **AUD-17** (partiel, choix documenté) : registre complet PID/heartbeat non
+  ajouté — les listes de santé complétées, la fraîcheur des données et les journaux
+  couvrent l'essentiel ; un registre dédié serait une fonctionnalité phase 5.
+- **AUD-18** : fait en phase 4 (libellés) + catégorie `watch` désormais réellement
+  produite par `decide()` (watch-margin) → `watchlist` et rapport cohérents.
+- **AUD-19** : `load()` du panneau avec verrou `inFlight` ; en cas d'erreur réseau,
+  indicateur visible « erreur réseau depuis Xs — données précédentes affichées »
+  au lieu du `catch(e){}` silencieux.
+- **AUD-21** : `upsert_auction` en `ON CONFLICT DO UPDATE` — `first_seen` préservé.
+- **AUD-22** : fait en phase 3 (commits groupés).
+- **AUD-23** : `.env`, `bot.db`, `log.jsonl`, `stop.txt` ancrés au répertoire du
+  script (`BASE_DIR`) — plus de base/logs parallèles selon le répertoire courant.
+- **AUD-24** : `refresh_cookie` réécrit — API Backup SQLite (plus de copie manuelle
+  des fichiers actifs), dossier temporaire unique, écriture `.env` atomique
+  (tmp + fsync + `os.replace`) avec relecture de vérification.
+- **AUD-25** : version unique `v13` (docstring, bandeau, log de démarrage).
+- **AUD-26** : `meta viewport` dashboard, liens de navigation `<a href="#">`.
+- **AUD-27** : docstring corrigée — la durée réelle vient de `pick_duration()`
+  (10 min si rareté liquide, sinon 30) ; `DURATION_MIN` n'est qu'un repli.
+- **AUD-29** : un `post_done` générique ne clôt plus une vérification humaine ;
+  seuls les événements de reprise liés (paquet réellement ouvert, mise passée,
+  captcha résolu) effacent la banderole.
+- **AUD-30** (partiel, choix documenté) : rate-limit login + TTL session + PIN
+  défaut signalé faits ; le refus de démarrer sans `PANEL_PIN` n'est pas retenu
+  pour préserver l'installation existante (avertissement visible à la place).
+- **AUD-31** : fait en phase 4 (`h()` échappe les guillemets, `safeUrl()` https-only).
+- **AUD-32** : `cards_index` pagine jusqu'à preuve de fin (15 pages max, page
+  courte ou `hasMore=False`) ; un index incomplet ne remplace plus le cache.
+
+Restent volontairement non corrigés : **AUD-13** (rapprochement par titre —
+nécessiterait un identifiant stable côté serveur ; mitigé par match unique),
+**AUD-17** (registre complet de santé = fonctionnalité phase 5), **AUD-30**
+(refus de démarrage sans PANEL_PIN — remplacé par un avertissement).
+
 ### Phase 3 — P2 architecture / performance
 
 - `analyse_marche` : 1 commit par scan au lieu de 1 par ligne (fin des
@@ -67,7 +111,7 @@ a donc été **revérifiée dans le code courant** avant correction.
 
 - `python3 -m compileall -q .` → OK (22 fichiers).
 - `node --check` sur le JS extrait de panneau.py **et** dashboard.py → OK.
-- `python3 tests/test_securite.py` → **49/49 OK** en ~0,3 s, zéro appel réseau :
+- `python3 tests/test_securite.py` → **58/58 OK** en ~0,3 s, zéro appel réseau :
   - verrou d'écriture : POST et DELETE bloqués par défaut, chemin autorisé testé sur faux HTTP ;
   - anti-rejeu packs (1 seul POST en cas d'incertain, arrêt human_check) ;
   - sniper : opt-in défaut, réserve, pas de 2e mise, stop.txt, enchère stale ;

@@ -1,4 +1,4 @@
-"""WikiPanneau v12 - serveur local (127.0.0.1) + interface web.
+"""WikiPanneau v13 - serveur local (127.0.0.1) + interface web.
 PIN dans .env (PANEL_PIN, defaut 1234). Aucune ecriture sans double confirmation cote UI.
 Actions : valider/refuser propositions (✓ accepte -> l'algo liste au meilleur moment, express 10 min,
 ✗ refuse + blacklist definitive), stopper/relancer les robots, ouvrir un pack, annuler une enchere."""
@@ -211,12 +211,15 @@ def reconcile_listings(db):
 
 
 def cards_index(session):
-    """Index card_id -> (image, wiki, atk/def) depuis /api/my-collection. Cache 5 min."""
+    """Index card_id -> (image, wiki, atk/def) depuis /api/my-collection. Cache 5 min.
+    Pagination complete avec preuve de fin (page courte ou hasMore=False) :
+    un index incomplet ne remplace JAMAIS le cache precedent (AUD-32)."""
     now = time.time()
     if _cards_cache["d"] and now - _cards_cache["t"] < 300:
         return _cards_cache["d"]
     out = {}
-    for page in range(8):
+    complete = False
+    for page in range(15):
         d = api_get(session, "/api/my-collection",
                     params={"page": page, "stats": 0, "sort": "rarity"})
         items = (d or {}).get("collection") or []
@@ -228,12 +231,13 @@ def cards_index(session):
                 "atk": c.get("atk") if c.get("atk") is not None else c.get("attack"),
                 "df": c.get("def") if c.get("def") is not None else c.get("defense"),
                 "pv": c.get("pageviews"), "q": c.get("q_score")}
-        if len(items) < 50:
+        if len(items) < 50 or (isinstance(d, dict) and d.get("hasMore") is False):
+            complete = True
             break
-    if out:
+    if complete and out:
         _cards_cache["d"] = out
         _cards_cache["t"] = now
-    return out
+    return _cards_cache["d"] or out
 
 
 def card_detail(card_id):
@@ -580,8 +584,10 @@ def _build_state():
 def _human_state(parsed):
     """Heure de la derniere verification humaine NON suivie d'une reussite.
     parsed = evenements du + recent au + ancien. La banderole s efface seule
-    des qu un evenement de succes (paquet ouvert, listing 201, mise sniper,
-    captcha_resolu) est plus recent que le dernier evenement captcha."""
+    des qu'un evenement de reprise LIE a la meme situation (paquet reellement
+    ouvert, mise sniper passee, captcha resolu) est plus recent que le dernier
+evenement captcha. Un post_done generique ne ferme plus l'incident : un
+transfert ou une autre vente reussie ne prouve rien sur le robot bloque."""
     recov = {"captcha_resolu", "pack_opened", "card_pulled", "drain_done", "sniper_bid"}
     idx_cap = idx_rec = None
     for i, e in enumerate(parsed[:120]):
@@ -592,8 +598,7 @@ def _human_state(parsed):
                or "human_verification_required" in blob or "human_check_requis" in blob
                or "pack_human_check" in blob or "drain_stopped_human_check" in blob
                or "vérification humaine" in blob or "verification humaine" in blob)
-        rec = (e.get("event") in recov
-               or (e.get("event") == "post_done" and e.get("status") in (200, 201, 202)))
+        rec = e.get("event") in recov
         if cap and idx_cap is None:
             idx_cap = i
         if rec and idx_rec is None:
@@ -1049,13 +1054,13 @@ padding:7px 16px;font-size:13px;cursor:pointer;font-family:inherit;font-weight:6
 <button class="btn ok" onclick="login()">Entrer</button>
 <div id="lerr"></div></div></div>
 <nav id="nav" style="display:none">
-<div class="logo"><span class="w">Wiki</span>Panneau<small>Centre de contr&ocirc;le &middot; v9</small></div>
-<a data-t="port" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 17l5-6 4 3 6-8 3 4"/></svg><span class="tx">Portefeuille</span></a>
-<a data-t="val"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-5"/><circle cx="12" cy="12" r="9"/></svg><span class="tx">&Agrave; valider</span><span class="bdg hot" id="bval">0</span></a>
-<a data-t="acc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg><span class="tx">Accept&eacute;es</span><span class="bdg" id="bacc">0</span></a>
-<a data-t="ventes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18l-2 9H5L3 6z"/><circle cx="9" cy="20" r="1"/><circle cx="17" cy="20" r="1"/></svg><span class="tx">Ventes</span><span class="bdg" id="bven">0</span></a>
-<a data-t="logs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="tx">Logs</span></a>
-<a data-t="sante"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21C7 17 3 13.5 3 9.5 3 7 5 5 7.5 5c1.7 0 3.3.9 4.5 2.4C13.2 5.9 14.8 5 16.5 5 19 5 21 7 21 9.5c0 4-4 7.5-9 11.5z"/></svg><span class="tx">Sant&eacute;</span></a>
+<div class="logo"><span class="w">Wiki</span>Panneau<small>Centre de contr&ocirc;le &middot; v13</small></div>
+<a href="#" data-t="port" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 17l5-6 4 3 6-8 3 4"/></svg><span class="tx">Portefeuille</span></a>
+<a href="#" data-t="val"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-5"/><circle cx="12" cy="12" r="9"/></svg><span class="tx">&Agrave; valider</span><span class="bdg hot" id="bval">0</span></a>
+<a href="#" data-t="acc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg><span class="tx">Accept&eacute;es</span><span class="bdg" id="bacc">0</span></a>
+<a href="#" data-t="ventes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18l-2 9H5L3 6z"/><circle cx="9" cy="20" r="1"/><circle cx="17" cy="20" r="1"/></svg><span class="tx">Ventes</span><span class="bdg" id="bven">0</span></a>
+<a href="#" data-t="logs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="tx">Logs</span></a>
+<a href="#" data-t="sante"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21C7 17 3 13.5 3 9.5 3 7 5 5 7.5 5c1.7 0 3.3.9 4.5 2.4C13.2 5.9 14.8 5 16.5 5 19 5 21 7 21 9.5c0 4-4 7.5-9 11.5z"/></svg><span class="tx">Sant&eacute;</span></a>
 <div class="foot">Wikibidous r&eacute;els<br><b id="fwb">&mdash;</b> wb</div>
 </nav>
 <main id="main" style="display:none"></main>
@@ -1075,7 +1080,8 @@ function n(x){return(x==null)?'—':Number(x).toLocaleString('fr-FR')}
 function rt(r){return '<span class="rt r-'+h(RCOL[r]||'C')+'">'+h(r||'?')+'</span>'}
 function ecart(){if(!S||!S.vu_at)return null;let ms=Date.now()-new Date(S.vu_at),m=Math.floor(ms/6e4);
 if(m<1)return'à l’instant';if(m<60)return'il y a '+m+' min';let hh=Math.floor(m/60);if(hh<24)return'il y a '+hh+' h';return'il y a '+Math.floor(hh/24)+' j'}
-async function load(){try{let r=await fetch('/api/state',{headers:{'X-Auth':tok}});if(r.status==401){out();return}S=await r.json();render();restaureLog()}catch(e){}}
+let INFLIGHT=false,NETERR=0;
+async function load(){if(INFLIGHT)return;INFLIGHT=true;try{let r=await fetch('/api/state',{headers:{'X-Auth':tok}});if(r.status==401){out();return}S=await r.json();NETERR=0;render();restaureLog()}catch(e){if(!NETERR)NETERR=Math.floor(Date.now()/1000);if(S)render()}finally{INFLIGHT=false}}
 function nxtTick(){let e=document.getElementById('nxt');if(!e||!S)return;
 if(!S.next_free_epoch){e.textContent='prochaine mise en vente au prochain tick (~6 min)';return}
 let s=Math.max(0,Math.round(S.next_free_epoch-Date.now()/1000));
@@ -1123,6 +1129,7 @@ SPK.pts.forEach((p,i)=>{let d=Math.abs(SPK.px(i)-mx);if(d<bd){bd=d;best=i}});dra
 c.onmouseleave=()=>drawSpark(null)}
 function timg(cid){let u=safeUrl((S.imgs||{})[cid]);return u?'<img class="timg" src="'+h(u)+'" loading="lazy">':''}
 function fraicheur(){if(!S)return '';let age=S.state_age_seconds;
+if(NETERR)return '<span class="note" style="color:#ff9d9d">erreur r\u00e9seau depuis '+Math.floor(Date.now()/1000-NETERR)+' s \u2014 donn\u00e9es pr\u00e9c\u00e9dentes affich\u00e9es '+(age!=null?' ('+Math.round(age/60)+' min)':'')+'</span>';
 if(age==null)return '';let lbl=age<5?'a l instant':(age<90?'il y a '+Math.round(age)+' s':'il y a '+Math.round(age/60)+' min');
 let cls=age>120?'color:#ff9d9d':'color:var(--mut)';
 return '<span class="note" style="'+cls+'">donn\u00e9es du '+h((S.generated_at||'').slice(11,19))+' UTC \u00b7 '+lbl+(age>120?' \u00b7 p\u00e9rim\u00e9es':'')+'</span>'}
@@ -1333,5 +1340,7 @@ if __name__ == "__main__":
     threading.Thread(target=_precharge, daemon=True).start()
     threading.Thread(target=_rafraichi_state, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
-    print("WikiPanneau v13 sur http://127.0.0.1:" + str(PORT) + " — PIN dans .env (PANEL_PIN)")
+    APP_VERSION = "v13"
+    print("WikiPanneau " + APP_VERSION + " sur http://127.0.0.1:" + str(PORT)
+          + " — PIN dans .env (PANEL_PIN)")
     srv.serve_forever()

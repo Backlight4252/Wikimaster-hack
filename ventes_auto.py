@@ -1,7 +1,8 @@
 """Surveille les ventes de mes cartes selon les donnees de analyse_marche.
 - Max 5 encheres simultanees (controle client + verif /api/marketplace/mine)
 - Prix de depart calibre sur la mediane ponderee, jamais sous le min du marche
-- Durtee d'enchere configurable (voir DURATION_MIN)
+- Duree choisie par pick_duration() : 10 min si la rarete est liquide, sinon 30
+  (DURATION_MIN ne sert que de valeur de repli pour les appels sans duree)
 DRY_RUN (defaut) : propose les ventes sans rien lister.
 AUTO_LISTE=1 dans .env : l algo liste lui-meme les meilleures cartes des que
 un slot est libre (meme pricing, meme blacklist, meme anti-doublon) ; les
@@ -464,6 +465,21 @@ def list_proposals(db):
     print("historique :", ", ".join(s + "=" + str(n) for s, n in hist))
 
 
+def _unique_prefix(db, prefix, action):
+    """Exige une correspondance unique (AUD-16) : un prefixe ambigu ne touche
+    aucune carte et affiche les candidates avec un identifiant plus long."""
+    rows = db.execute("SELECT card_id, title FROM proposals "
+                      "WHERE status='pending' AND card_id LIKE ? ORDER BY score DESC",
+                      (prefix + "%",)).fetchall()
+    if len(rows) > 1:
+        print("prefixe ambigu (" + str(len(rows)) + " cartes) : rien n'est " + action
+              + ". Refine avec un prefixe plus long :")
+        for cid, title in rows:
+            print("  ", cid, (title or "?")[:40])
+        return None
+    return rows
+
+
 def approve(db, session, prefix):
     rows = db.execute("SELECT card_id, title, base_price, duration_min, is_shiny FROM proposals "
                       "WHERE status='pending' AND card_id LIKE ? ORDER BY score DESC",
@@ -471,6 +487,9 @@ def approve(db, session, prefix):
     if not rows:
         print("aucune proposition en attente pour :", prefix)
         return
+    if len(rows) > 1:
+        if _unique_prefix(db, prefix, "faite") is None:
+            return
     slots = free_slots(db, session)
     for cid, title, price, dur, shiny in rows:
         if slots <= 0:
@@ -492,6 +511,8 @@ def approve(db, session, prefix):
 
 
 def reject(db, prefix):
+    if _unique_prefix(db, prefix, "faite") is None:
+        return
     cur = db.execute("UPDATE proposals SET status='refusee' "
                      "WHERE status='pending' AND card_id LIKE ?", (prefix + "%",))
     db.commit()

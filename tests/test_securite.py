@@ -29,6 +29,7 @@ import sniper                       # noqa: E402
 import tresorie                     # noqa: E402
 import transferts                   # noqa: E402
 import analyse_marche               # noqa: E402
+import entrainer_modele             # noqa: E402
 import ventes_auto                  # noqa: E402
 import modele_prix2                 # noqa: E402
 import panneau                      # noqa: E402
@@ -36,6 +37,9 @@ import panneau                      # noqa: E402
 wiki_api.human_sleep = lambda *a, **k: None      # pas d'attente reelle dans les tests
 for _m in (wiki_api, packs_auto, analyse_marche, ventes_auto):
     _m.log = lambda *a, **k: None                # pas de log.jsonl pendant les tests
+wiki_api.DB_FILE = os.path.join(_TMP, "bot.db")       # AUD-23 : chemins absolus -> on
+wiki_api.LOG_FILE = os.path.join(_TMP, "log.jsonl")   # pointe le module vers le tmp
+wiki_api.STOP_FILE = os.path.join(_TMP, "stop.txt")
 
 
 class FakeResp:
@@ -201,11 +205,11 @@ class TestApiGet(unittest.TestCase):
 
     def test_check_stop(self):
         self.assertFalse(wiki_api.check_stop())
-        open("stop.txt", "w").close()
+        open(wiki_api.STOP_FILE, "w").close()
         try:
             self.assertTrue(wiki_api.check_stop())
         finally:
-            os.remove("stop.txt")
+            os.remove(wiki_api.STOP_FILE)
 
 
 # --------------------------------------------------------------------------
@@ -347,11 +351,11 @@ class TestSniper(unittest.TestCase):
         def interdit(*a, **k):
             raise AssertionError("POST envoye alors que stop.txt existe")
         sniper.api_post = interdit
-        open("stop.txt", "w").close()
+        open(wiki_api.STOP_FILE, "w").close()
         try:
             sniper.tick(self.db, None)
         finally:
-            os.remove("stop.txt")
+            os.remove(wiki_api.STOP_FILE)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM sniper_seen").fetchone()[0], 0)
 
     def test_enchere_stale_pas_de_mise(self):
@@ -428,11 +432,11 @@ class TestTresorie(unittest.TestCase):
         tresorie.TREASURY_AUTO = True
         tresorie.ALLOW_WRITES = True
         tresorie.trades_en_attente = lambda s: (0, True)
-        open("stop.txt", "w").close()
+        open(wiki_api.STOP_FILE, "w").close()
         try:
             tresorie.tick(None)
         finally:
-            os.remove("stop.txt")
+            os.remove(wiki_api.STOP_FILE)
         self.assertEqual(self.envoye, [])
 
     def test_trades_en_attente_formats(self):
@@ -744,6 +748,139 @@ class TestConcurrence(unittest.TestCase):
         self.assertIn("source", cols)
         db1.close()
         db2.close()
+
+
+# --------------------------------------------------------------------------
+# 11. Points P2 de l'audit (AUD-15/16/21/23/28/29/32)
+# --------------------------------------------------------------------------
+
+class TestAuditP2(unittest.TestCase):
+    def setUp(self):
+        self.db = wiki_api.connect_db()
+        quiet_logs(analyse_marche, ventes_auto)
+        self.addCleanup(self.db.close)
+
+    def test_chemins_absolus(self):
+        import inspect
+        self.assertTrue(os.path.isabs(wiki_api.BASE_DIR))
+        self.assertTrue(os.path.isfile(os.path.join(wiki_api.BASE_DIR, "wiki_api.py")))
+        src_mod = inspect.getsource(wiki_api)
+        self.assertIn('os.path.join(BASE_DIR, ".env")', src_mod)
+        self.assertIn('os.path.join(BASE_DIR, "bot.db")', src_mod)
+        self.assertIn('os.path.join(BASE_DIR, "stop.txt")', src_mod)
+
+    def test_upsert_conserve_first_seen(self):
+        analyse_marche.ensure_tables(self.db)
+        a = {"id": "ench1", "card_id": "c1", "rarity": "R", "is_shiny": 0,
+             "base_amount": 10, "current_bid": 5, "status": "active"}
+        analyse_marche.upsert_auction(self.db, a)
+        self.db.execute("UPDATE auctions_seen SET first_seen='2026-01-01T10:00:00+00:00'"
+                        " WHERE auction_id='ench1'")
+        a["current_bid"] = 7
+        analyse_marche.upsert_auction(self.db, a)
+        row = self.db.execute("SELECT first_seen, last_seen, last_bid FROM auctions_seen"
+                              " WHERE auction_id='ench1'").fetchone()
+        self.assertEqual(row[0], "2026-01-01T10:00:00+00:00", "first_seen preserve")
+        self.assertEqual(row[2], 7, "champs evolues mis a jour")
+
+    def test_decide_watch_margin(self):
+        rec, reason = analyse_marche.decide(100, 0.5, 1, 50, 0.5, 0.5)
+        self.assertEqual(rec, "watch")
+        self.assertEqual(analyse_marche.decide(100, 0.5, 1, 80, 0.6, 0.5)[0], "hold")
+
+    def _proposals(self):
+        self.db.execute("CREATE TABLE IF NOT EXISTS proposals("
+                        "id TEXT PRIMARY KEY, card_id TEXT, titre TEXT, rarity TEXT,"
+                        " is_shiny INTEGER DEFAULT 0, est REAL, prix REAL, score REAL,"
+                        " prio INTEGER, status TEXT, final_price REAL, sold_at TEXT,"
+                        " base_price REAL, duration_min INTEGER, title TEXT, created_at TEXT)")
+        self.db.execute("DELETE FROM proposals")
+        for cid in ("abc1", "abc2"):
+            self.db.execute("INSERT INTO proposals(id, card_id, title, base_price,"
+                            " duration_min, is_shiny, score, status)"
+                            " VALUES(?,?,?,?,?,?,1.0,'pending')",
+                            (cid, cid, "Carte " + cid, 10, 30, 0))
+        self.db.commit()
+
+    def test_approve_prefix_ambigu_ne_rien_fait(self):
+        self._proposals()
+
+        def interdit(*a, **k):
+            raise AssertionError("action sur prefixe ambigu")
+        old_fs, old_lc = ventes_auto.free_slots, ventes_auto.list_card
+        ventes_auto.free_slots = interdit
+        ventes_auto.list_card = interdit
+        try:
+            ventes_auto.approve(self.db, None, "abc")
+            st = {r[0] for r in self.db.execute("SELECT status FROM proposals")}
+            self.assertEqual(st, {"pending"})
+            ventes_auto.reject(self.db, "abc")
+            st = {r[0] for r in self.db.execute("SELECT status FROM proposals")}
+            self.assertEqual(st, {"pending"})
+        finally:
+            ventes_auto.free_slots, ventes_auto.list_card = old_fs, old_lc
+
+    def test_approve_prefix_unique_liste(self):
+        self._proposals()
+        old_fs, old_lc = ventes_auto.free_slots, ventes_auto.list_card
+        ventes_auto.free_slots = lambda db, s: 1
+        ventes_auto.list_card = lambda s, d, cid, price, dur, shiny: {"id": "ok"}
+        try:
+            ventes_auto.approve(self.db, None, "abc1")
+            st = dict(self.db.execute("SELECT card_id, status FROM proposals").fetchall())
+            self.assertEqual(st["abc1"], "listed")
+            self.assertEqual(st["abc2"], "pending")
+        finally:
+            ventes_auto.free_slots, ventes_auto.list_card = old_fs, old_lc
+
+    def test_human_state_post_done_generique_ne_clot_plus(self):
+        captcha = {"event": "drain_stopped_human_check", "ts": "2026-01-01T10:00:00"}
+        post = {"event": "post_done", "status": 200, "ts": "2026-01-01T10:05:00"}
+        recupere = panneau._human_state([post, captcha])
+        self.assertEqual(recupere, "10:00:00",
+                         "un post_done generique ne doit pas faire disparaitre l'incident")
+        ouvert = {"event": "pack_opened", "ts": "2026-01-01T10:05:00"}
+        self.assertEqual(panneau._human_state([ouvert, captcha]), "",
+                         "un paquet reellement ouvert confirme la reprise")
+
+    def test_cards_index_incomplet_ne_remplace_pas_le_cache(self):
+        old_get = panneau.api_get
+        pleine = {"collection": [{"card": {"id": "x%d" % i}} for i in range(50)]}
+        try:
+            panneau._cards_cache["d"] = {"ancien": 1}
+            panneau._cards_cache["t"] = 0.0
+            panneau.api_get = lambda s, p, params=None: pleine
+            res = panneau.cards_index(None)
+            self.assertEqual(res, {"ancien": 1}, "index incomplet : cache conserve")
+            panneau.api_get = lambda s, p, params=None: {"collection": [
+                {"card": {"id": "nouveau"}}]}
+            res = panneau.cards_index(None)
+            self.assertIn("nouveau", res, "page courte = preuve de fin, cache remplace")
+        finally:
+            panneau.api_get = old_get
+
+    def test_entrainer_validation_temporelle_et_conf_calibree(self):
+        rows = [("c%d" % i, 100.0 + i, "R", 100 + i, 50, "2026-01-%02dT00:00:00" % (i + 1))
+                for i in range(40)]
+        coef, meta = entrainer_modele.entrainer_et_valider(rows)
+        self.assertTrue(coef)
+        self.assertEqual(meta["n"], 40)
+        self.assertEqual(meta["n_val"], 8)
+        self.assertIsNotNone(meta["mdape_val"])
+        self.assertGreaterEqual(meta["conf"], 0.05)
+        self.assertLessEqual(meta["conf"], 0.45)
+
+    def test_hedonic_confiance_du_modele(self):
+        self.db.execute("CREATE TABLE IF NOT EXISTS hedonic_model(key TEXT PRIMARY KEY, value TEXT)")
+        import json as _json
+        model = {"coef": [0.0] * 7, "n": 30, "r2": 0.5, "conf": 0.42}
+        self.db.execute("INSERT OR REPLACE INTO hedonic_model VALUES('model', ?)",
+                        (_json.dumps(model),))
+        self.db.execute("CREATE TABLE IF NOT EXISTS collection_analytics("
+                        "card_id TEXT PRIMARY KEY, pageviews INTEGER, q_score REAL)")
+        self.db.execute("INSERT OR REPLACE INTO collection_analytics VALUES('cH', 100, 50)")
+        res = wiki_api._hedonic_estimate(self.db, "cH", "R")
+        self.assertEqual(res["confidence"], 0.42, "confiance calibree du modele, plus constante")
 
 
 if __name__ == "__main__":

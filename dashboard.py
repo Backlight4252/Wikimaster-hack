@@ -257,6 +257,7 @@ def collecter():
 
 
 SHELL = """<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>WikiMasters — Dashboard</title><style>__CSS__</style></head><body>
 <div class="wrap">
 <h1>🎴 WikiMasters — tableau de bord</h1>

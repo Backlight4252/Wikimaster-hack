@@ -48,10 +48,16 @@ def upsert_auction(db, a):
     if t0 and t1:
         dur = (t1 - t0).total_seconds() / 60.0
     card = a.get("card") or {}
-    db.execute("""INSERT OR REPLACE INTO auctions_seen(auction_id, card_id, seller_id, rarity, is_shiny,
+    db.execute("""INSERT INTO auctions_seen(auction_id, card_id, seller_id, rarity, is_shiny,
         base_amount, last_bid, duration_min, first_seen, last_seen, end_at, status, final_price, settled_at,
         pageviews, q_score)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(auction_id) DO UPDATE SET
+            card_id=excluded.card_id, seller_id=excluded.seller_id, rarity=excluded.rarity,
+            is_shiny=excluded.is_shiny, base_amount=excluded.base_amount, last_bid=excluded.last_bid,
+            duration_min=excluded.duration_min, last_seen=excluded.last_seen, end_at=excluded.end_at,
+            status=excluded.status, final_price=excluded.final_price, settled_at=excluded.settled_at,
+            pageviews=excluded.pageviews, q_score=excluded.q_score""",
         (a.get("id"), a.get("card_id"), a.get("seller_id"),
          a.get("snapshot_rarity") or a.get("rarity"), int(bool(a.get("is_shiny"))),
          a.get("base_amount"), a.get("current_bid"), dur,
@@ -200,7 +206,7 @@ def decide(est, conf, copies, potential, trend, liq):
         return "hold", "strong-potential-rising"
     if potential < 40:
         return "sell", "low-potential"
-    return "hold", "watch-margin"
+    return "watch", "watch-margin"
 
 
 def _flat_card(e):

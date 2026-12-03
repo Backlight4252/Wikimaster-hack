@@ -14,9 +14,13 @@ BASE_URL = "https://www.wiki-masters.com"
 CF_BYPASS_BASE = "http://localhost:8000"
 CF_BYPASS_HOSTNAME = "wiki-masters.com"
 COOKIE_NAME = "sb-cyrxjeppjqsxxjayfrur-auth-token"
-ENV_FILE = ".env"
-DB_FILE = "bot.db"
-LOG_FILE = "log.jsonl"
+# Tous les fichiers du projet sont ancrés au répertoire du script (AUD-23) :
+# lancer un robot depuis un autre répertoire courant ne crée plus de base ni de
+# logs parallèles, et .env est toujours trouvé.
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ENV_FILE = os.path.join(BASE_DIR, ".env")
+DB_FILE = os.path.join(BASE_DIR, "bot.db")
+LOG_FILE = os.path.join(BASE_DIR, "log.jsonl")
 
 # --- Parametres de pricing (ajustables) ---
 HALF_LIFE_DAYS = 14          # une vente de 14 jours pese 2x moins qu'une d'hier
@@ -102,7 +106,7 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
-STOP_FILE = "stop.txt"
+STOP_FILE = os.path.join(BASE_DIR, "stop.txt")
 
 
 def check_stop():
@@ -404,6 +408,9 @@ def _hedonic_estimate(db, card_id, rarity):
         return None
     if m.get("n", 0) < 25 or m.get("r2", 0) < 0.2:
         return None
+    conf = m.get("conf")
+    if conf is None:
+        conf = 0.35 if m.get("n", 0) >= 40 else 0.2
     try:
         feats = db.execute(
             "SELECT pageviews, q_score FROM collection_analytics WHERE card_id=?",
@@ -420,7 +427,6 @@ def _hedonic_estimate(db, card_id, rarity):
     est = math.exp(min(sum(a * b for a, b in zip(x, m["coef"])), 8.0))
     if rarity in ("UR", "L"):
         return None
-    conf = 0.35 if m.get("n", 0) >= 40 else 0.2
     return {"estimate": round(est, 1), "source": "hedonic(n=" + str(m["n"]) + ")",
             "confidence": conf}
 
