@@ -8,7 +8,7 @@ import subprocess
 import time
 from datetime import datetime, timezone
 
-from wiki_api import connect_db, estimate_card
+from wiki_api import connect_db, estimate_card, gain_realise, libelle_source, lire_solde
 
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 os.chdir(DOSSIER)
@@ -19,13 +19,13 @@ NOMS = {"analyse_marche.py": "Analyse marche", "packs_auto.py": "Packs",
 MAX_VIE = 12 * 3600
 
 CSS = """
-:root{--bg:#0b1220;--card:rgba(19,28,46,.75);--line:rgba(120,150,200,.18);--txt:#e6edf7;--mut:#8ba0bd;--acc:#4cc9f0;--ok:#2ecf7f;--warn:#f5a524;--bad:#ff5d5d}
+:root{--bg:#0b1220;--card:rgba(19,28,46,.75);--line:rgba(120,150,200,.18);--txt:#e6edf7;--mut:#8ba0bd;--acc:#31c46f;--ok:#31c46f;--warn:#f5a524;--bad:#ff5d5d}
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:radial-gradient(1200px 600px at 80% -10%,rgba(123,92,255,.18),transparent),
      radial-gradient(900px 500px at -10% 110%,rgba(76,201,240,.14),transparent),#0b1220;
      color:var(--txt);font-family:'Segoe UI',system-ui,sans-serif;padding:26px 18px}
 .wrap{max-width:1060px;margin:0 auto}
-h1{font-size:27px;background:linear-gradient(90deg,#e6edf7,#4cc9f0,#7b5cff);-webkit-background-clip:text;background-clip:text;color:transparent}
+h1{font-size:27px;background:linear-gradient(90deg,#e6edf7,#7ce8a8,#31c46f);-webkit-background-clip:text;background-clip:text;color:transparent}
 .sub{color:var(--mut);font-size:12.5px;margin-top:4px}
 .pill{display:inline-flex;align-items:center;gap:8px;padding:7px 16px;border-radius:999px;font-weight:600;font-size:13px}
 .pill.ok{background:rgba(46,207,127,.12);color:var(--ok);border:1px solid rgba(46,207,127,.4)}
@@ -48,8 +48,8 @@ td{padding:9px 12px;border-bottom:1px solid rgba(120,150,200,.1);font-size:13.5p
 tr:last-child td{border-bottom:none}
 code{background:#070d18;border:1px solid var(--line);border-radius:5px;padding:2px 7px;color:var(--acc)}
 .badge{display:inline-block;padding:2px 9px;border-radius:6px;font-size:11px;font-weight:700}
-.r-C{background:#2f3b52;color:#aebdd6}.r-PC{background:#1e3a5f;color:#7cc4ff}.r-R{background:#3b2a63;color:#c9a6ff}.r-SR{background:#5c3a12;color:#ffb84d}.r-L{background:#5f4a10;color:#ffd700}
-.bar{height:20px;background:linear-gradient(90deg,#4cc9f0,#7b5cff);border-radius:6px;min-width:3px;box-shadow:0 2px 10px rgba(76,201,240,.3)}
+.r-C{background:#2f3b52;color:#aebdd6}.r-PC{background:#1e3a5f;color:#7cc4ff}.r-R{background:#1e4632;color:#7ce8a8}.r-SR{background:#3b2a63;color:#c9a6ff}.r-UR{background:#4a2c14;color:#ffa76b}.r-L{background:#5f4a10;color:#ffd700}
+.bar{height:20px;background:linear-gradient(90deg,#31c46f,#7ce8a8);border-radius:6px;min-width:3px;box-shadow:0 2px 10px rgba(49,196,111,.3)}
 .barrow{display:flex;align-items:center;gap:10px;margin-bottom:7px;font-size:12.5px}
 .barrow .d{color:var(--mut);min-width:74px}.barrow .n{min-width:64px;text-align:right;font-weight:600}
 .console{background:#070d18;border:1px solid var(--line);border-radius:13px;padding:12px 14px;font-family:Consolas,monospace;font-size:12.5px;color:#9fd6a8}
@@ -66,6 +66,7 @@ JS = """
 var RAR = {C:'r-C', PC:'r-PC', R:'r-R', SR:'r-SR', L:'r-L', UR:'r-UR'};
 function e(t){return String(t === null || t === undefined ? '' : t)
   .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function n(x){return(x===null||x===undefined)?'—':Number(x).toLocaleString('fr-FR');}
 function badge(r){return '<span class="badge ' + (RAR[r] || 'r-C') + '">' + e(r) + '</span>';}
 function maj(d){
   document.getElementById('gen').textContent =
@@ -77,7 +78,7 @@ function maj(d){
   var k = document.getElementById('kpis'); k.innerHTML = '';
   d.kpis.forEach(function(x){
     k.innerHTML += '<div class="card kpi"><div class="l">' + e(x.e) + ' ' + e(x.l) +
-      '</div><div class="v">' + e(x.v) + '</div><div class="d">' + e(x.d) + '</div></div>';});
+      '</div><div class="v">' + n(x.v) + '</div><div class="d">' + e(x.d) + '</div></div>';});
   document.getElementById('robots').innerHTML = d.robots.map(function(r){
     return '<div class="robot"><span class="dot" style="background:' + r.dot +
       ';color:' + r.dot + '"></span><span class="nm">' + e(r.nm) +
@@ -86,15 +87,15 @@ function maj(d){
   var s = document.getElementById('snipes');
   s.innerHTML = d.snipes.length ? d.snipes.map(function(x){
     return '<div class="snipe"><span class="badge ' + (RAR[x.rarity] || 'r-C') + '">' + e(x.rarity) +
-      '</span><b>' + e(x.titre) + '</b><span>prix <b>' + e(x.prix) +
-      '</b> wb</span><span>est <b>' + e(x.est) + '</b> wb</span><span>fin dans <b>' + x.reste +
+      '</span><b>' + e(x.titre) + '</b><span>prix <b>' + n(x.prix) +
+      '</b> wb</span><span>est <b>' + n(x.est) + '</b> wb</span><span>fin dans <b>' + x.reste +
       ' min</b></span><span style="color:var(--mut)">' + e(x.source) + '</span></div>';}).join('')
-    : '<div class="card sub">Aucune cible en ce moment — c\\'est rare, et le V2 n\\'achète pas encore.</div>';
+    : '<div class="card sub">Aucune cible en ce moment — le sniper en veille surveille les enchères et n’achète rien sans ton opt-in explicite.</div>';
   var pr = document.getElementById('props');
   if (d.props.length){
     var rows = d.props.map(function(x){
-      return '<tr><td>' + e(x.titre) + '</td><td>' + badge(x.rar) + '</td><td>' + e(x.est) +
-        '</td><td>' + e(x.conf) + '</td><td><b>' + e(x.prix) + ' wb</b></td><td>' + e(x.dur) +
+      return '<tr><td>' + e(x.titre) + '</td><td>' + badge(x.rar) + '</td><td>' + n(x.est) +
+        '</td><td>' + e(x.conf) + '</td><td><b>' + n(x.prix) + ' wb</b></td><td>' + e(x.dur) +
         ' min</td><td>' + e(x.score) + '</td><td><code>ok ' + e(x.prefix) + '</code></td></tr>';}).join('');
     pr.innerHTML = '<table><tr><th>Carte</th><th>Rareté</th><th>Estimation</th><th>Confiance</th>' +
       '<th>Prix départ</th><th>Durée</th><th>Score</th><th>Action</th></tr>' + rows + '</table>' +
@@ -112,16 +113,16 @@ function maj(d){
     var mx = Math.max.apply(null, d.valhist.map(function(v){return v.t;})) || 1;
     c.innerHTML = d.valhist.map(function(v){
       return '<div class="barrow"><span class="d">' + e(v.d) + '</span><div class="bar" style="width:' +
-        Math.max(3, Math.round(430 * v.t / mx)) + 'px"></div><span class="n">' + e(v.t) + ' wb</span></div>';}).join('');
+        Math.max(3, Math.round(430 * v.t / mx)) + 'px"></div><span class="n">' + n(v.t) + ' wb</span></div>';}).join('');
   } else { c.innerHTML = '<div class="card sub">Pas encore d\\'historique.</div>'; }
   document.getElementById('watch').innerHTML = d.watch.length
     ? '<div class="leg2">' + d.watch.map(function(x){
         return '<span class="badge ' + (RAR[x.rar] || 'r-C') +
-          '" style="margin:3px;padding:6px 11px;font-size:12px">' + e(x.titre) + ' · ' + e(x.est) + ' wb</span>';}).join('') + '</div>'
+          '" style="margin:3px;padding:6px 11px;font-size:12px">' + e(x.titre) + ' · ' + n(x.est) + ' wb</span>';}).join('') + '</div>'
     : '<div class="card sub">Aucune carte proche du seuil.</div>';
   document.getElementById('top').innerHTML =
     '<table><tr><th>Carte</th><th>Rareté</th><th>Estimation</th></tr>' + d.top.map(function(x){
-      return '<tr><td>' + e(x.titre) + '</td><td>' + badge(x.rar) + '</td><td><b>' + e(x.est) + ' wb</b></td></tr>';}).join('') + '</table>';
+      return '<tr><td>' + e(x.titre) + '</td><td>' + badge(x.rar) + '</td><td><b>' + n(x.est) + ' wb</b></td></tr>';}).join('') + '</table>';
   document.getElementById('log').innerHTML = d.log.map(function(l){return '<div>' + e(l) + '</div>';}).join('');
 }
 function charger(){
@@ -172,16 +173,18 @@ def collecter():
             age = (time.time() - os.path.getmtime(log)) / 60.0
         except OSError:
             age = 9999.0
+        age = max(0.0, age)
         if age < 10:
             dot, st = "#2ecf7f", "actif"
         elif age < 60:
             dot, st = "#f5a524", "au repos (pause normale)"
         else:
-            dot, st = "#ff5d5d", "silencieux — verifier lanceur.log"
+            dot, st = "#ff5d5d", "silencieux — voir le journal du lanceur"
         lignes = tail(log, 1)
         robots.append({"nm": NOMS[r], "dot": dot, "st": st, "age": "{:.0f}".format(age),
                        "lg": lignes[0][:105] if lignes else "-"})
     pend, props, valhist, watch, top = 0, [], [], [], []
+    solde, gain = None, 0.0
     ventes = ncart = pv_n = 0
     histst = ""
     snipes = []
@@ -227,8 +230,10 @@ def collecter():
                 row = db.execute("SELECT title FROM collection_analytics WHERE card_id=?", (cid,)).fetchone()
                 snipes.append({"rarity": rarity, "titre": (row[0] if row else cid[:8]),
                                "prix": ref, "est": est["estimate"],
-                               "reste": "{:.1f}".format(reste), "source": est["source"]})
+                               "reste": "{:.1f}".format(reste), "source": libelle_source(est["source"])})
         snipes.sort(key=lambda x: float(x["reste"]))
+        solde = lire_solde(db)
+        gain = gain_realise(db)
         db.close()
     except Exception as ex:
         histst = type(ex).__name__ + " " + str(ex)[:60]
@@ -237,14 +242,18 @@ def collecter():
     return {
         "gen": datetime.now().strftime("%d/%m/%Y %H:%M:%S"), "ok": ok, "etat": etat,
         "kpis": [
-            {"e": "💰", "l": "Portefeuille (wb)", "v": total,
-             "d": "Valeur estimée de la collection (ventes réelles + hedonique + marché)"},
+            {"e": "💰", "l": "Solde réel (wb)", "v": (solde or {}).get("val"),
+             "d": "Wikibidous réels de ton compte — dernier relevé du panneau"},
+            {"e": "🎴", "l": "Valeur collection (est.)", "v": total,
+             "d": "Valeur estimée de la collection (ventes réelles + modèle + marché)"},
+            {"e": "📈", "l": "Gain réalisé (wb)", "v": gain,
+             "d": "Reventes − achats ; cartes de paquets comptent au prix de vente entier"},
             {"e": "🧾", "l": "Ventes en cache", "v": ventes,
              "d": "Ventes réelles observées sur le jeu — la matière première des estimations"},
             {"e": "📋", "l": "Propositions en attente", "v": pend,
              "d": "Ventes calculées par le robot : RIEN ne se liste avant ton ok"},
             {"e": "📈", "l": "Points pageviews", "v": pv_n,
-             "d": "Historique de popularité Wikipédia — servira au modèle de prix v2"}],
+             "d": "Historique de popularité Wikipédia — matière première du futur modèle v2"}],
         "robots": robots, "snipes": snipes,
         "props": [{"titre": p[1], "rar": p[2], "est": p[3], "conf": p[4], "prix": p[5],
                    "dur": p[6], "score": p[7], "prefix": p[0][:6]} for p in props],
@@ -261,7 +270,6 @@ SHELL = """<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
 <title>WikiMasters — Dashboard</title><style>__CSS__</style></head><body>
 <div class="wrap">
 <h1>🎴 WikiMasters — tableau de bord</h1>
-<div class="sub" id="cd"></div>
 <div id="gen" class="sub"></div>
 <div style="margin-top:12px"><span id="pill" class="pill bad"><b></b> …</span>
 <span id="etat" class="sub"></span></div>
@@ -275,9 +283,7 @@ le journal du lanceur en bas de page. La ligne grise est la dernière action de 
 <span><i style="background:#ff5d5d"></i>silencieux &gt; 1 h</span></div>
 <div id="robots"></div>
 <h2>🎯 Snipes en cours (enchères finissant &lt; 15 min)</h2>
-<div class="exp">Enchères sur le point de se terminer dont le prix actuel est sous 50% de
-l'estimation fiable (ventes réelles ou modèle, jamais les médianes de rareté). Ce sont les
-cibles du futur auto-bid V2 — le robot n'achète rien, c'est une veille. Vide = normal.</div>
+<div class="exp">Enchères finissant dans moins de 15 min dont le prix actuel est sous 50 % de l’estimation fiable (ventes réelles ou modèle, jamais les médianes de rareté). Le sniper n’agit qu’avec son opt-in dans .env : sans lui, simple veille. Vide = normal.</div>
 <div id="snipes"></div>
 <h2>📋 Propositions de vente</h2>
 <div class="exp">Le robot calcule prix de départ (min(estimation, meilleure offre du marché × 0.95))
@@ -295,12 +301,12 @@ Refuser : <code>non PRÉFIXE</code>. Rien ne part sans toi.</div>
 <div class="exp">Cartes sans proposition pour l'instant (confiance insuffisante) — elles entreront en file si leurs ventes se confirment.</div>
 <div id="watch"></div>
 <h2>⭐ Top 5 valeur</h2>
+<div class="exp">Les cartes dont estimation × copies pèse le plus lourd dans la valeur totale de la collection.</div>
 <div id="top"></div>
 <h2>🖥️ Journal du lanceur</h2>
 <div class="exp">Démarrages, relances automatiques, arrêts, rotation des logs.</div>
 <div id="log" class="console"></div>
-<div class="foot">Auto-bid V2 : après la première vente réelle · bypass captcha : JAMAIS
-(arrêt propre + vérification manuelle Firefox) · aucun POST sans ton ok<br>
+<div class="foot">Sniper et trésorerie : opt-in requis dans .env · captcha : JAMAIS contourné (arrêt propre + vérification manuelle) · aucun POST sans double verrou + ton ok<br>
 Raccourcis : WikiMasters = tout lancer · Arret = tout couper · Redemarrer = après édition de script</div>
 </div>
 <script>__JS__</script>
@@ -364,4 +370,5 @@ def main():
             pass
 
 
-main()
+if __name__ == "__main__":
+    main()

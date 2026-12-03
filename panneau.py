@@ -14,7 +14,8 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from wiki_api import (ALLOW_WRITES, BASE_URL, ENV, USER_ID, api_delete, api_get,
-                      api_post, connect_db, log, make_session, now_iso)
+                      api_post, connect_db, ecrire_solde, gain_realise, log,
+                      make_session, now_iso)
 from ventes_auto import list_card
 
 PORT = 8765
@@ -440,22 +441,12 @@ def _build_state():
     st = {}
     st["auth"] = True
     st["balance"] = get_balance()
+    if st["balance"] is not None:
+        ecrire_solde(db, st["balance"])
     st["allow_writes"] = ALLOW_WRITES
     _graphe_point(db)
     _sync_ventes_site(db)
-    achats_par_titre = {}
-    for titre_a, montant_a in db.execute(
-            "SELECT titre, montant FROM flux_wb WHERE type_n='achat' ORDER BY ts"):
-        achats_par_titre.setdefault(titre_a, []).append(montant_a)
-    gain_realise = 0.0
-    for titre_v, montant_v in db.execute(
-            "SELECT titre, montant FROM flux_wb WHERE type_n='vente' ORDER BY ts"):
-        file_a = achats_par_titre.get(titre_v)
-        if file_a:
-            gain_realise += montant_v - file_a.pop(0)
-        else:
-            gain_realise += montant_v
-    st["gain_realise"] = round(gain_realise, 1)
+    st["gain_realise"] = gain_realise(db)
     hist = db.execute("SELECT snapshot_date, total, n_cards FROM collection_value_history "
                       "ORDER BY snapshot_date DESC LIMIT 60").fetchall()
     st["portfolio"] = {"hist": hist[::-1], "total": hist[0][1] if hist else None,
@@ -1140,14 +1131,14 @@ return '<div class="hero glass"><div><div class="lab">Valeur estimée du portefe
 '<div class="big">'+n(S.portfolio.total)+' wb</div>'+
 (d==null?'':'<div class="delta '+(d>=0?'up':'dn')+'">'+(d>=0?'▲ +':'▼ ')+n(Math.round(d))+' wb <span class="when">depuis ton dernier « marquer comme vu » ('+h(ecart())+')</span></div>')+
 '</div><div style="text-align:right"><button class="btn gh" onclick="post(&quot;/api/action&quot;,{type:&quot;vu&quot;}).then(load)">Marquer comme vu</button>'+
-'<div class="note">Clique pour figer la valeur actuelle : le delta mesure ensuite ton gain/perte depuis ce point (imédiat, sans confirmation).</div>'+
+'<div class="note">Clique pour figer la valeur actuelle : le delta mesure ensuite ton gain/perte depuis ce point (immédiat, sans confirmation).</div>'+
 '<div class="note" style="margin-top:4px">Gain r\u00e9alis\u00e9 (reventes - achats, pertes incluses ; cartes de paquets comptent au prix de vente entier) : <b style="color:'+(S.gain_realise>=0?'var(--acc2)':'#ff9d9d')+'">'+(S.gain_realise>=0?'+':'')+n(S.gain_realise)+' wb</b></div></div></div>'}
 function render(){
 if(!S)return;$('#nav').style.display='flex';$('#main').style.display='block';$('#login').style.display='none';
 $('#bval').textContent=S.pending.length;$('#bacc').textContent=S.accepted.length;$('#bven').textContent=S.listings.length;
 $('#fwb').textContent=n(S.balance);document.title=(S.pending.length?'('+S.pending.length+') ':'')+'WikiPanneau';
 let m=$('#main');
-let top='<div class="top"><div><h2>'+TITRE[tab]+'</h2><div class="sub">'+S.robots.filter(r=>r.vivant).length+'/'+S.robots.length+' robots actifs · maj auto 5 s</div></div>'+
+let top='<div class="top"><div><h2>'+TITRE[tab]+'</h2><div class="sub">'+S.robots.filter(r=>r.vivant).length+'/'+S.robots.length+' robots actifs · maj auto 5 s · heures en UTC</div></div>'+
 '<div class="pills"><div class="pill2 rr"><div class="l">wb réels</div><div class="v">'+n(S.balance)+'</div></div>'+
 '<div class="pill2 or"><div class="l">estimé</div><div class="v">'+n(S.portfolio.total)+'</div></div>'+
 '<div class="pill2"><div class="l">cartes</div><div class="v">'+n(S.portfolio.n_cards)+'</div></div></div></div>';
@@ -1170,7 +1161,7 @@ S.pending.map(p=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tcl
 '<button class="btn dg" data-val="'+p[0]+'" data-act="non">✗ Non</button></div></div>').join('')}
 else if(tab=='acc'){
 let rend=p=>Math.round(((p[4]||0)-p[6])*10)/10;
-m.innerHTML=top+human+fraicheur()+'<div class="note" style="margin-bottom:14px">Ordre de passage : <b>prio manuelle</b> (▲/▼) puis <b>gain pr\u00e9vu</b> (estimation \u2212 prix de d\u00e9part ; pour les cartes tir\u00e9es de paquets, c\u2019est la valeur cr\u00e9\u00e9e depuis l\u2019acquisition) − prix de départ). Drain : 3 cartes par tick (~6 min), max 5 enchères simultanées côté serveur.</div>'+
+m.innerHTML=top+human+fraicheur()+'<div class="note" style="margin-bottom:14px">Ordre de passage : <b>prio manuelle</b> (▲/▼) puis <b>gain prévu</b> (estimation − prix de départ ; pour les cartes tirées de paquets, l’acquisition coûte 0, donc tout le prix de vente compte). Drain : 3 cartes par tick (~6 min), max 5 enchères simultanées côté serveur.</div>'+
 '<div class="note" style="margin-bottom:10px"><span class="chip" style="color:var(--or)" id="nxt">prochaine mise en vente au prochain tick (~6 min)</span></div>'+(S.accepted.length?'':'<div class="empty glass"><div class="sym">⏳</div>File vide — accepte des cartes dans « À valider ».</div>')+
 S.accepted.map((p,i)=>'<div class="pcard glass"><div class="pc-h"><div class="ttl tclick" data-fiche="'+h(p[1])+'">'+timg(p[1])+h(p[2])+((p[3]=='L'||(S.shiny_ids||{})[p[0]])?' <span class="shiny">✦</span>':'')+'</div>'+
 '<div class="det"><span class="chip" style="color:var(--acc2);font-weight:700">#'+(i+1)+'</span><span class="rt r-'+h(RCOL[p[3]]||'C')+'">'+h(p[3])+'</span><span class="chip" style="color:var(--or)">est '+n(p[4])+'</span><span class="chip">départ '+n(p[6])+' wb</span><span class="chip" style="color:'+(rend(p)>=0?'var(--acc2)':'#ff9d9d')+'">gain pr\u00e9vu '+(rend(p)>=0?'+':'')+n(rend(p))+' wb</span><span class="chip">depuis '+(p[8]||'').slice(11,16)+'</span>'+(p[9]>0?'<span class="chip" style="color:var(--or)">prio manuelle</span>':'')+'</div></div>'+
@@ -1209,7 +1200,7 @@ liste.map(r=>'<div class="robot glass"><span class="pulse '+(r.vivant?'ok':'ko')
 '<div class="rlog" id="rlog-'+h(r.nom)+'" style="display:none"></div></div>').join('');
 m.innerHTML=top+human+'<div class="note" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:2px 0 12px"><b>Actions globales :</b> <button class="btn gh" data-sys="relancer">\u25b6 Tout allumer</button> <button class="btn dg" data-sys="stop">\u23f9 Tout arr\u00eater</button> <button class="btn" data-sys="redemarrer">\u21bb Tout red\u00e9marrer</button> <button class="btn" data-sys="pack">Ouvrir un paquet</button><span class="hint">arr\u00eater = stop.txt, le panneau reste ouvert \u00b7 red\u00e9marrer = tout relance, recharge la page apr\u00e8s ~60 s</span></div>'+
 grp('Robots continus','tournent en permanence : analyse du marché, paquets, ventes',S.robots.filter(r=>r.type=='continu'))+
-grp('Chaîne 6 h','relancés toutes les 6 h par le lanceur : cookie, historique de prix, modèle, snipe',S.robots.filter(r=>r.type=='chaine'))+
+grp('Chaîne 6 h','relancés toutes les 6 h par le lanceur : cookie, historique de prix, modèle, flip, horaire',S.robots.filter(r=>r.type=='chaine'))+
 grp('Système','le lanceur supervise tout (watchdog ×3, rotation des logs)',S.robots.filter(r=>r.type=='systeme'))+
 '<div class="note">▶ démarrer · ⏹ arrêter (double clic = confirmer) · ↻ redémarrer · 📄 affiche le log sous le robot. Pastille verte = activité il y a moins de 15 min — la chaîne 6 h est normale à « inactif » entre deux passages.</div>'}
 }

@@ -33,6 +33,7 @@ import entrainer_modele             # noqa: E402
 import ventes_auto                  # noqa: E402
 import modele_prix2                 # noqa: E402
 import panneau                      # noqa: E402
+import dashboard                     # noqa: E402
 
 wiki_api.human_sleep = lambda *a, **k: None      # pas d'attente reelle dans les tests
 for _m in (wiki_api, packs_auto, analyse_marche, ventes_auto):
@@ -889,6 +890,63 @@ class TestAuditP2(unittest.TestCase):
         self.db.execute("INSERT OR REPLACE INTO collection_analytics VALUES('cH', 100, 50)")
         res = wiki_api._hedonic_estimate(self.db, "cH", "R")
         self.assertEqual(res["confidence"], 0.42, "confiance calibree du modele, plus constante")
+
+
+class TestAuditP3(unittest.TestCase):
+    """Interface : KPI honnetes, gain realise partage, libelles en francais."""
+
+    def setUp(self):
+        self.db = wiki_api.connect_db()
+        self.addCleanup(self.db.close)
+
+    def test_gain_realise_fifo_et_paquets(self):
+        self.db.execute("CREATE TABLE IF NOT EXISTS flux_wb("
+                        "nid TEXT PRIMARY KEY, type_n TEXT, titre TEXT, "
+                        "montant REAL, ts TEXT)")
+        rows = [("a1", "achat", "Carte A", 100.0, "2026-01-01T10:00:00"),
+                ("a2", "achat", "Carte A", 60.0, "2026-01-02T10:00:00"),
+                ("v1", "vente", "Carte A", 150.0, "2026-01-03T10:00:00"),
+                ("v2", "vente", "Carte B", 40.0, "2026-01-03T11:00:00")]
+        self.db.executemany("INSERT OR REPLACE INTO flux_wb VALUES(?,?,?,?,?)", rows)
+        # FIFO : (150-100) + vente de la carte de paquet comptee entiere (40) = 90
+        self.assertEqual(wiki_api.gain_realise(self.db), 90.0)
+
+    def test_gain_realise_table_absente(self):
+        self.db.execute("DROP TABLE IF EXISTS flux_wb")
+        self.db.commit()
+        self.assertEqual(wiki_api.gain_realise(self.db), 0.0,
+                         "flux_wb absent (panneau jamais lance) : gain nul, pas de crash")
+
+    def test_solde_reel_persiste_et_relu(self):
+        wiki_api.ecrire_solde(self.db, 100.0)
+        val = wiki_api.lire_solde(self.db)
+        self.assertEqual(val["val"], 100.0)
+        self.assertIn("ts", val)
+
+    def test_libelle_source_francais(self):
+        self.assertEqual(wiki_api.libelle_source("card_sales(n=3/5)"), "ventes réelles (n=3/5)")
+        self.assertEqual(wiki_api.libelle_source("market(R,shiny=0,n=5)"), "marché (R,n=5)")
+        self.assertEqual(wiki_api.libelle_source("floor"), "plancher")
+        self.assertEqual(wiki_api.libelle_source("hedonic(n=120)"), "modèle (n=120)")
+        self.assertEqual(wiki_api.libelle_source("pooling(n=8,w=0.9)"), "ventes groupées (n=8,w=0.9)")
+        self.assertEqual(wiki_api.libelle_source("source_inconnue"), "source_inconnue")
+
+    def test_dashboard_et_panneau_harmonises(self):
+        import inspect
+        src_d = inspect.getsource(dashboard)
+        self.assertIn(".r-UR{", src_d, "badge UR stylé dans le dashboard")
+        self.assertIn("lire_solde", src_d, "dashboard : solde réel lu en base")
+        self.assertIn("gain_realise", src_d, "dashboard : gain réalisé partagé")
+        self.assertIn("Solde réel", src_d, "KPI solde réel distinct de la valeur collection")
+        self.assertIn("Valeur collection", src_d, "KPI valeur collection renommée")
+        self.assertNotIn('id="cd"', src_d, "div morte supprimée")
+        self.assertIn("#31c46f", src_d, "accent vert harmonisé avec le panneau")
+        src_p = inspect.getsource(panneau)
+        self.assertIn("heures en UTC", src_p, "mention UTC dans le panneau")
+        self.assertNotIn("im\u00e9diat", src_p, "faute corrigée")
+        self.assertNotIn("mod\u00e8le, snipe", src_p, "description de la chaîne corrigée")
+        self.assertIn("gain_realise(db)", src_p, "panneau : calcul de gain mutualisé")
+        self.assertIn("ecrire_solde", src_p, "panneau : persiste le solde réel")
 
 
 if __name__ == "__main__":

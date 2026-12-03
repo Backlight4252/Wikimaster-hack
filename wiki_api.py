@@ -178,6 +178,8 @@ def connect_db():
         card_id TEXT, rarity TEXT, bucket TEXT, start TEXT,
         avg REAL, min REAL, max REAL, count INTEGER, computed_at TEXT,
         PRIMARY KEY(card_id, rarity, bucket, start));
+    CREATE TABLE IF NOT EXISTS app_kv(
+        k TEXT PRIMARY KEY, v TEXT NOT NULL);
     """)
     _cols = {r[1] for r in db.execute("PRAGMA table_info(sales_cache)")}
     db.commit()
@@ -550,6 +552,66 @@ def estimate_card(db, card_id: str, rarity: str, is_shiny: bool = False) -> dict
 
     # Niveau 3 : plancher
     return {"estimate": RARITY_FLOOR.get(rarity, 5), "source": "floor", "confidence": 0.1}
+
+
+def libelle_source(source):
+    """Traduit une source technique de la cascade en libell\u00e9 fran\u00e7ais
+    affichable ; le nombre de donn\u00e9es (n=) est conserv\u00e9 quand il existe."""
+    s = str(source or "")
+    if "(" in s and s.endswith(")"):
+        base, detail = s.split("(", 1)
+        detail = detail.rstrip(")")
+    else:
+        base, detail = s, ""
+    label = {"pooling": "ventes group\u00e9es", "card_sales": "ventes r\u00e9elles",
+             "history_weekly": "historique hebdo", "market": "march\u00e9",
+             "hedonic": "mod\u00e8le", "floor": "plancher"}.get(base)
+    if label is None:
+        return s or "?"
+    if base == "market" and detail:
+        detail = ",".join(p for p in detail.split(",") if not p.startswith("shiny="))
+    return label + (" (" + detail + ")" if detail else "")
+
+
+def gain_realise(db):
+    """Gain r\u00e9alis\u00e9 = reventes - achats (FIFO par titre, pertes incluses).
+    Une vente sans achat correspondante (carte tir\u00e9e d'un paquet) compte au
+    prix de vente entier (co\u00fbt d'acquisition nul). Source unique partag\u00e9e par
+    le panneau et le dashboard."""
+    try:
+        achats = {}
+        for titre, montant in db.execute(
+                "SELECT titre, montant FROM flux_wb WHERE type_n='achat' ORDER BY ts"):
+            achats.setdefault(titre, []).append(montant)
+        total = 0.0
+        for titre, montant in db.execute(
+                "SELECT titre, montant FROM flux_wb WHERE type_n='vente' ORDER BY ts"):
+            file_a = achats.get(titre)
+            if file_a:
+                total += montant - file_a.pop(0)
+            else:
+                total += montant
+        return round(total, 1)
+    except sqlite3.OperationalError:
+        return 0.0
+
+
+def ecrire_solde(db, solde):
+    """Persiste le dernier solde r\u00e9el connu (lu du site par le panneau) pour
+    que les autres outils (dashboard) l'affichent sans nouvel appel API."""
+    db.execute("INSERT OR REPLACE INTO app_kv(k, v) VALUES('solde_wb', ?)",
+               (json.dumps({"val": solde,
+                            "ts": datetime.now(timezone.utc).isoformat()}),))
+    db.commit()
+
+
+def lire_solde(db):
+    """Renvoie {val, ts} du dernier solde r\u00e9el persist\u00e9, ou None."""
+    try:
+        row = db.execute("SELECT v FROM app_kv WHERE k='solde_wb'").fetchone()
+        return json.loads(row[0]) if row else None
+    except Exception:
+        return None
 
 
 def compute_market_state(db):

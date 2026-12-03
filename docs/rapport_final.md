@@ -158,3 +158,32 @@ python demarre_tout.bat            # ou lanceur habituel
 - **Base de données** : `bot.db` n'a été ni supprimée ni réécrite ; les migrations
   (`is_shiny`, `source`, `price_history`) sont additives et idempotentes — une base
   d'avant correction fonctionne telle quelle avec le nouveau code.
+
+## 7. Passe 3 — Interface (harmonisation + corrections visuelles)
+
+### Anomalies corrigées
+| Ref | Interface | Problème | Correction |
+|-----|-----------|----------|------------|
+| D1 | dashboard | badge rareté UR sans style CSS (invisible) | classe `.r-UR` ajoutée |
+| D2 | dashboard | KPI « Portefeuille » = valeur collection (trompeur) | KPI distincts : **Solde réel** (persisté par le panneau en `app_kv`, lu en base — zéro appel API), **Valeur collection (est.)**, **Gain réalisé** (même calcul FIFO que le panneau, mutualisé dans `wiki_api.gain_realise`) |
+| D3 | dashboard | `<div id="cd">` jamais remplie (élément mort) | supprimée |
+| D4 | dashboard | nombres bruts (`13679.9`) | formatage fr-FR via `n()` |
+| D5 | dashboard | « Top 5 valeur » sans explication | ligne d'explication ajoutée |
+| D6 | dashboard | âge robot pouvant afficher « il y a -1 min » | borné à 0 |
+| D7 | dashboard | jargon interne (« le V2 n'achète pas encore ») | textes réécrits (snipes + explications + pied de page) |
+| D8 | dashboard | sources d'estimation en anglais brut | `wiki_api.libelle_source()` : ventes réelles, marché, modèle, plancher… |
+| P1 | panneau | faute « imédiat » | « immédiat » |
+| P2 | panneau | fragment dupliqué dans la note de la file | phrase réécrite |
+| P3 | panneau | chaîne 6 h décrite avec « snipe » (faux) | liste réelle : cookie, historique, ventes, modèle, flip, horaire |
+| P4 | panneau | heures UTC sans mention | « heures en UTC » dans le bandeau de chaque page |
+| — | dashboard | `dashboard.py` exécutait `main()` à l'import (pas de garde) | garde `if __name__ == "__main__"` ajoutée |
+
+### Harmonisation
+- Palette de raretés alignée sur le panneau (R vert, SR violet, UR orange, L or).
+- Accents (titres, barres, code, pastilles) passés à la couleur verte du panneau (#31c46f) ; vocabulaire d'état aligné (actif / en pause / silencieux).
+- Mise en page propre à chaque outil conservée (dashboard = aperçu lecture seule ; panneau = centre de contrôle).
+
+### Tests
+- 6 nouveaux tests (`TestAuditP3`) : gain FIFO + cartes de paquet, `flux_wb` absente, solde persisté/relu, libellés de source, harmonisation des deux sources (inspect).
+- **64 tests OK** (0,3 s, réseau 100 % simulé). `node --check` : JS du dashboard et du panneau valides. Smoke test de génération (`dashboard.generer()`) sur copie de base : JSONP valide, KPIs corrects.
+- `app_kv` : migration additive idempotente (CREATE TABLE IF NOT EXISTS) — aucune donnée touchée.
