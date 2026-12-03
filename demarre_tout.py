@@ -17,6 +17,7 @@ ROBOTS = ("analyse_marche.py", "packs_auto.py", "ventes_auto.py",
 CHAINE = ("refresh_cookie.py", "historique_prix.py", "sales_from_history.py",
           "entrainer_modele.py", "flip_scan.py", "analyse_horaire.py")
 MAX_CRASH = 3
+REFRESH_COOKIE_EVERY = 90 * 60   # les tokens du site vivent ~2 h : cookie seul re-renouvelle toutes les 90 min
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
 
@@ -72,6 +73,17 @@ def lancer_robot(script):
         f.close()
     log("lancement " + script + " (pid " + str(p.pid) + ")")
     return p
+
+
+def lancer_refresh_cookie():
+    f = open("refresh_cookie_chaine.log", "a", encoding="utf-8", buffering=1)
+    try:
+        rc = subprocess.run([sys.executable, "refresh_cookie.py"], stdout=f,
+                            stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
+                            env=env_utf8()).returncode
+    finally:
+        f.close()
+    log("refresh cookie periodique termine (code " + str(rc) + ")")
 
 
 def purger_logs():
@@ -134,9 +146,13 @@ def main():
         relance_lente = {}
         garder_eveille()
         derniere = time.time()
+        dernier_refresh = time.time()
         while True:
             time.sleep(60)
             garder_eveille()
+            if time.time() - dernier_refresh >= REFRESH_COOKIE_EVERY:
+                lancer_refresh_cookie()
+                dernier_refresh = time.time()
             if os.path.exists("stop.txt"):
                 os.remove("stop.txt")
                 for s, p in procs.items():
@@ -151,6 +167,7 @@ def main():
                 log("chaine periodique (6 h)...")
                 lancer_chaine()
                 derniere = time.time()
+                dernier_refresh = time.time()
             for s in ROBOTS:
                 p = procs[s]
                 if p is None:
