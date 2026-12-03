@@ -1,0 +1,220 @@
+--- 3c60099 ---
+Rareté : normalisation a l ENTREE des fonctions (complement du fix precedent, revele par la base de l utilisateur : SELECT DISTINCT rarity FROM sales_cache rend C/PC/R/SR/UR/L = codes courts, donc sales_cache et market_state sont indexes par codes, alors que l API collection renvoie des libelles "Super Rare"). Consequence : l estimation d une carte de la collection ratait le niveau 2 (etat du marche, cles SR) et tombait directement au plancher. Desormais rarity_code() est applique : a l entree de estimate_card (les 5 niveaux de la cascade cherchent tous avec le code), dans candidates() de ventes_auto (rarete des cartes collection normalisee avant best_ask/market_floor/rarity_liq/proposals) et aux INSERT auctions_seen/sales_cache d analyse_marche (cles homogenes codes courts). Teste sandbox 8/8 : estimate_card("Super Rare") trouve market_state cle "SR" -> 46.8, candidates normalise Super Rare -> SR, planchers et blacklist intacts
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- f93bea8 ---
+Prix/estimations : la Porsche 959 Super Rare etait partie 6 wb avec un marche a ~55, trois causes combinees, toutes corrigees. 1) RARITY_FLOOR est indexe par code court (C/PC/R/SR/UR/L) mais la base stocke les libelles du site ("Super Rare") : le plancher de secours tombait sur le defaut 5 wb au lieu de 30 pour une Super Rare. Ajout de RARITY_ALIAS + rarity_code() qui normalise tout libelle ("Super Rare", "super-rare", "Super Rare "...) vers le code court ; utilise dans le plancher de estimate_card, dans compute_base_price (plancher absolu par rarete applique meme sans donnee marche : aucune SR ne peut plus partir sous 30 wb, UR sous 50, L sous 200) et dans potential_score d analyse_marche (RARITY_PTS). 2) ASK_DISCOUNT 0.5 -> 0.85 : le niveau "etat du marche" de la cascade divisait la mediane par deux, une SR a 55 etait estimee 27.5. 3) best_ask ne prenait plus le MIN des encheres actives (une seule enchere troll a 6 wb tirait tous les prix vers le bas) : desormais p25 des prix de depart apres retrait des trolls (< 0.4 x mediane ignores). File de vente : la re-verification blacklist couvre maintenant les TITRES et plus seulement les IDs (blacklist.txt utilisateur contient "Stephane Bern", un titre) : le SELECT des acceptees ramene title, mots de 3+ caracteres de la blacklist sont cherches dans le titre, carte refusee + listing_skip avant tout POST. Teste sandbox 7/7 : best_ask [6,50,60,70] -> 50, estimate market_state 55 -> 46.8, plancher "Super Rare" -> 30, base_price est=7 -> 30, base_price est=46.75 -> 47, proposition titre "Stephane Bern" blacklistee -> refusee sans POST, carte normale -> listee
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 00baf59 ---
+Blacklist : elle n'etait verifiee qu'a la GENERATION des propositions, pas au moment de la mise en vente. Une carte acceptee dans la file AVANT d'etre blacklistee etait quand meme listee et vendue (vue chez l'utilisateur : une carte blacklistee vendue). Desormais la file des acceptees re-verifie la blacklist juste avant chaque POST : carte blacklistee -> proposition passee en refusee, listing_skip 'carte blacklistee depuis son acceptation', aucune mise en vente. Les autres cartes continuent normalement. Teste sandbox : blacklistee -> refusee + aucun POST, carte normale -> listee
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- cee917b ---
+Tresorie : suppression du verrou anti-doublon (demande utilisateur : tout l excedent au-dessus de 100 doit partir, meme si des echanges precedents attendent l acceptation). Preuve de securite : le site deduit les wb a la CREATION de l echange (solde 174 -> trade 74 -> solde relu 100, aucun drain_sans_effet), donc l excedent courant est toujours reellement disponible et plusieurs echanges en attente ne peuvent pas sur-envoyer. La lecture des trades reste fail-closed (illisible = aucun envoi) ; le log trades_en_attente trace juste les echanges pendants. Teste sandbox : trade en attente + excedent -> envoi quand meme, doublons acceptes, fail-closed conserve, solde a la reserve -> rien
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- f8cfb24 ---
+Tresorie : sonde toutes les 90 s (+/-20 s) au lieu de 4-6 min, pour que l excedent parte ~90 s apres chaque vente reussie au lieu de rester jusqu a 6 min ; trade_en_cours logge desormais solde+excedent et explique que l envoi attend l ACCEPTATION de l echange par le compte cible (cause n1 de drain bloque : trades non acceptes sur Wikimaster727272). Rappel comportement : 3 opt-ins requis (WIKI_DRY_RUN=0, WIKI_ALLOW_WRITES=1, TREASURY_AUTO=1). Teste sandbox : excedent 5 envoye payload wb=5, solde=reserve aucun envoi, trade en attente bloqué, fail-closed si illisible, observation seule sans TREASURY_AUTO
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- b35f4a2 ---
+Session expiree (401) : les robots ne recuperaient JAMAIS tout seuls. Le token etait lu une seule fois au demarrage du process : apres refresh_cookie.py, tous les robots continuaient de boucler sur session_ko/session_expired jusqu a un redemarrage manuel (vu chez l utilisateur sur le sniper : session_failed 401 toutes les 2 min). Desormais : wiki_api auth_ko_recent() memorise le dernier 401 et recharge_env() relit le WIKI_AUTH_TOKEN du .env (drapeaux de securite DRY_RUN/ALLOW_WRITES/SNIPER_BID_OK figes au demarrage) ; make_session() recharge le token si un 401 est recent ; sniper, ventes_auto et packs_auto recreeent leur session dans leur boucle (cooldown 2 min) au lieu de tourner a vide ; analyse_marche recree sa session au lieu de s arreter. Teste sandbox : fenetre 401, recharge_env token change/inchange avec drapeaux intacts, make_session au nouveau token, regression sniper 6/6
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 9eb75dd ---
+Repli age de reconcile_listings : il archivait une enchere 'expire' des la PREMIERE verification de detail non concluante (None = indistinguables panne reseau / 429 / 401 / 404). Or lors d une coupure reseau (vue chez l utilisateur 13h13-13h14 : Max retries exceeded sur my-collection, mine, wikibidous) une enchere active et deja vieille pouvait etre archivee a tort. Desormais le repli age n archive qu apres 3 verifications detail consecutives sans statut fiable (compteur _absent_compt remis a zero des qu un statut revient) ; les statuts serveur (settled, settled_sold, autre) restent archives immediatement. Teste sandbox : reseau HS -> 3 passes avant archivage, settled -> expire, settled_sold -> vendu final=15, active intact, compteur remis a zero
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- ecf3ae2 ---
+Retrait d un fragment du message de commit incruste par erreur dans la chaine PAGE (branche acc de l onglet a valider) : le JavaScript servi etait casse (erreur de syntaxe -> dashboard mort). La syntaxe JS de la page est desormais validee apres extraction (node --check) ; appel spark() en fin de branche portefeuille verifie present
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 5444f38 ---
+Lot 6 correctifs dashboard + sniper. 1) Graphique invisible : spark() n etait jamais appelee apres le rendu de l onglet portefeuille (seulement sur resize) -> canvas vide ; appelee au rendu. 2) Fil Notifications du site dans la page d accueil (st.notifs existait mais n etait jamais affiche) + heure du site (quand=created_at, convertie en heure locale) au lieu de l heure de traitement. 3) Gain prevu file acceptee : estimation - prix d achat (flux_wb achat non consomme) ; cartes gratuites (paquets) = estimation entiere. 4) Sniper V2 : mise PLANIFIEE 15 s avant la fin (sniper_plan, boucle 3 s), re-verifiee a T (statut, temps restant > 8 s, surenchere recalculee, marge, plafond) ; 409 'enchere terminee' traite en cible_perimee au lieu d une erreur ; scan min 45 s pour laisser la place au plan. Teste sandbox : sniper 6/6, panneau gain_realise + couts + page servie, conversion horaire verifiee en TZ Paris
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 50694b3 ---
+Lanceur : log explicite apres la chaine initiale (nombre de processus pythonw attendu) ; ligne env dupliquee supprimee
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 889237a ---
+Test verrou : independant du .env local (coherence double verrou verifiee au lieu de DRY_RUN force True) ; valide sur machine avec WIKI_DRY_RUN=0
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- a3b89fb ---
+Seconde passe P2/P3 de l'audit : AUD-15/16/19/21/23/24/25/26/27/28/29/32
+
+- AUD-15 : entrainer_modele restructure (main + garde __main__), validation temporelle 80/20 (MdAPE prix + baseline), confiance calibree sur l'erreur mesuree et consommee par _hedonic_estimate
+- AUD-16 : approve/reject exigent un prefixe unique ; prefixe ambigu = aucune action + candidates affichees
+- AUD-19 : load() panneau avec verrou inFlight ; erreur reseau affichee (donnees precedentes signalees) au lieu du catch silencieux
+- AUD-21 : upsert_auction en ON CONFLICT DO UPDATE, first_seen preserve
+- AUD-23 : .env/bot.db/log.jsonl/stop.txt ancrees a BASE_DIR (plus de chemins relatifs au cwd)
+- AUD-24 : refresh_cookie reecrit - API Backup SQLite, tmp unique, .env ecrit atomiquement (fsync + os.replace + relecture)
+- AUD-25 : version unique v13 (docstring, bandeau, demarrage)
+- AUD-26 : meta viewport dashboard, liens de navigation href="#"
+- AUD-27 : docstring ventes_auto alignee sur pick_duration (10/30 min)
+- AUD-28 : decide() retourne 'watch' pour watch-margin -> watchlist et rapport coherents
+- AUD-29 : un post_done generique ne clôt plus une verification humaine (reprise = paquet ouvert, mise passee, captcha resolu)
+- AUD-32 : cards_index pagine jusqu'a preuve de fin ; index incomplet ne remplace plus le cache
+
+Tests : tests/test_securite.py 58/58 verts (+9 tests P2). compileall OK, JS panneau et dashboard OK.
+Restent documentes dans docs/rapport_final.md : AUD-13 (matching titre), AUD-17 (registre sante complet), AUD-30 (refus demarrage sans PIN).
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 4a4372c ---
+Rapport final : bilan par phase, tests, risques residuels, installation et retour arriere
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 77edb15 ---
+Securisation P0-P4 : verrou d'ecriture central, anti-rejeu, opt-in sniper/tresorie, donnees fiables
+
+P0 securite :
+- wiki_api : _write_guard centralise pour POST ET nouveau api_delete (ident valide [A-Za-z0-9_-]{1,80}), contrat __sent__/__blocked__/__rejected__ clair ; 429 bornes (MAX_429_RETRIES/MAX_429_WAIT_S) au lieu de recursion infinie
+- packs_auto : un POST au resultat incertain (__sent__=True) n'est JAMAIS rejoue -> etat 'uncertain' persistant, vidage stoppe, regen en boucle bornee (fin de recursion 1200s+)
+- sniper : DESACTIVE par defaut (SNIPER_BID_OK=0, opt-in dedie), reserve tresorerie via mise_max(), cible marquee vue APRES le resultat uniquement
+- tresorie : TREASURY_AUTO=0 par defaut, verification trades en attente fail-closed
+- panneau : annulation d'enchere via api_delete verrouille, liste blanche ROBOTS_AUTORISES devant tout lancement/killing (fin d'injection PowerShell), PIN par defaut signale a la connexion
+
+P1 fiabilite :
+- separation ventes reelles / agregats hebdo (source='price_history') dans estimate_card, compute_market_state, modele_prix2, entrainer_modele, ventes_auto ; agregats = source distincte conf 0.3
+- separation shiny/normal stricte (is_shiny=?) avec repli explicite
+- stop.txt (check_stop) honore par les 5 boucles de robots
+- market_state TTL 14 jours (donnee perimee refusee), fetch_collection avec preuve de completude (aucun snapshot partiel), archivage enchere apres 2 absences confirmees
+- connect_db cree price_history et hedonic_model protege : estimate_card ne leve plus sur base neuve
+
+P2 archi :
+- commits groupés analyse_marche (1 par scan au lieu de 1 par ligne), rate-limit login + TTL session 12h panneau
+- listes sante robots completees (sniper, tresorie, analyse_horaire)
+
+P3 UI :
+- dashboard/panneau : h() echappe <>&"', safeUrl https-only, td en trop retire, badges shiny via shiny_ids, fraicheur des donnees affichee (generated_at + age + perimee >120s), libelles honnetes (conf >= 0.4, plus de faux "temps reel")
+
+Tests : tests/test_securite.py, 49 tests verts (verrou ecritures POST/DELETE, anti-rejeu packs, opt-in sniper/tresorie, reserve sniper, 429 bornes, separation source/shiny, TTL, collection incomplete, absences x2, whitelist robots, TTL session, concurrence SQLite). Aucun appel reseau : tout simule.
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 4f44c47 ---
+Fix tresorerie : le plafond 100 wb pouvait rester inenforce. 1) tresorie.py ne recreeait JAMAIS sa session : cookie expire -> solde indisponible a chaque tick et plus aucun drain tant que le lanceur ne redemarre pas le process (ce qu il ne fait pas car le process ne meurt pas). Desormais le main recree la session des que le solde est indisponible, et un drain_sans_effet est logge si le solde reste au-dessus de la reserve apres envoi (echange en attente d acceptance sur le compte cible). 2) demarre_tout.py abandonnait definitivement un robot apres 3 crashes : passage en relance lente toutes les 10 min au lieu de l abandon, pour que le plafond se reenforce toujours. Teste sandbox : drain 152->100, aucun envoi sous la reserve, session recreee apres solde indisponible
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 654ba48 ---
+Fix dashboard vide : /api/state reconstruisait TOUT (reconcile + balance + sync_ventes = ~8 appels site x human_sleep 1.5-4 s) a CHAQUE requete navigateur -> des que le site ralentissait (ou 429 avec sleep 60 s) compute_state dépassait 15-40 s et le dashboard restait vide. Desormais snapshot en cache servi instantanement, rebuild en arriere-plan au max toutes les 20 s (verrou non bloquant : les requetes concurrentes servent l ancien snapshot), thread de rafraichissement demarre avec le panneau, ancien snapshot conserve si le build echoue. Teste sandbox : cache instantane, rebuild unique sous 4 requetes concurrentes, snapshot conserve si site HS, build reel complet
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- a206517 ---
+Correction x4 : le panneau archivait des encheres actives du serveur (faux sale_settled expire) et n importait pas les manuelles deja vues. Desormais : statut serveur autre que active (settled, settled_sold) -> archive (vendu si final_price, sinon expire) ; active -> touche ; pas de statut -> repli age. Import manu : INSERT OR REPLACE + filtre sur status actif seulement. Teste sandbox : import manu (prix+duree, pas de doublon), settled->expire, settled_sold->vendu, active intact, absence serveur->repli age
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 1aff227 ---
+Fix 'database is locked' : connect_db executait UPDATE sales_cache SET source='live' a CHAQUE connexion ; en periode de contention (5 robots + panneau sur bot.db) l ecriture echouait (SQLITE_BUSY) et remontait jusqu'a compute_state -> /api/state 500 -> dashboard vide. commit() apres la lecture + try/except autour de l UPDATE de maintenance (idempotent, rattrape a la connexion suivante). Teste sandbox : connect_db ne leve plus avec un verrou concurrent tenu
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 162c276 ---
+Diagnostic : /api/state et reconcile_listings ne meurent plus en silence - traceback logge (state_erreur / reconcile_erreur dans panneau.log) et JSON d erreur 500 renvoye. La zone principale vide du dashboard avait une cause invisible jusqu'ici
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 4e69b8e ---
+Fix detection encheres manuelles : /api/marketplace/mine ne renvoie PLUS la liste 'selling' (seulement sellingCount) -> l import via mine['selling'] ne voyait rien. Nouvelle logique : si sellingCount > enchere bot actives, scan du flux /api/marketplace (pages 1-3, sort=ending_soon, comme le sniper) et import des encheres status=active avec seller_id=USER_ID absentes de listings (prix base_amount/starting_price/price, duree restante depuis end_at). Zero requete supplementaire quand aucune enchere manuelle. Teste sandbox : import multi-pages, prix+duree, pas de doublon, bot intact
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 787bb71 ---
+Detection des encheres creees manuellement sur le site : reconcile_listings importe toute enchere presente dans /api/marketplace/mine 'selling' mais absente de la table listings (GET detail : card_id direct ou imbrique, prix de depart, dates -> duree), l'insere en status='active' -> apparait dans l onglet Ventes en cours, suivie/soldee/archivee comme les autres (listing_importe logge et traduit). Revert du formulaire de vente manuelle (mauvaise comprehension). Teste sandbox : 2 formats importes, pas de doublon au 2e passage
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 444b11e ---
+Revert "Vente manuelle depuis le panneau : formulaire dans le hero du Portefeuille (titre + prix) -> POST /api/vente_manuelle, insere dans ventes_site + flux_wb (type vente) -> comptee dans le Gain realise (prix entier si aucun achat FIFO apparie), visible dans Ventes terminees, proposals passe a sold si le titre correspond, loggee (event vente_manuelle traduit). Auto-refresh suspendu pendant la frappe dans un champ du dashboard (busy etendu aux INPUT) pour ne pas perdre le formulaire. Teste sandbox : ok, erreurs titre/prix gerees, gain_realise et vendues a jour"
+
+This reverts commit bde9bd7a74e1ba68f7d6b76921a19cd87e1fdafe.
+
+--- bde9bd7 ---
+Vente manuelle depuis le panneau : formulaire dans le hero du Portefeuille (titre + prix) -> POST /api/vente_manuelle, insere dans ventes_site + flux_wb (type vente) -> comptee dans le Gain realise (prix entier si aucun achat FIFO apparie), visible dans Ventes terminees, proposals passe a sold si le titre correspond, loggee (event vente_manuelle traduit). Auto-refresh suspendu pendant la frappe dans un champ du dashboard (busy etendu aux INPUT) pour ne pas perdre le formulaire. Teste sandbox : ok, erreurs titre/prix gerees, gain_realise et vendues a jour
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 1e68ad6 ---
+Fix critique : le patch v13 hero contenait un \n litteral (backslash+n) entre deux chaines JS -> SyntaxError -> PLUS AUCUN JS ne tournait (PIN inoperant, dashboard mort). Vrai saut de ligne retabli + quotes JS propres. Robustesse : _ensure ajoute les colonnes source/category a collection_analytics si absentes (crash 'no such column: source' si le panneau cree la table avant analyse_marche). Bandeau v13. Verifie sandbox : login 200, /api/state 200, node --check OK
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 9d55061 ---
+Captcha : episode memorise 15 min via captcha_vu.flag -> un redemarrage ne re-POSTe plus pendant un captcha actif (avant : chaque restart resetait la pause et provoquait un 403 immediat). Au demarrage, si captcha_vu.flag < 15 min, la pause est restauree et loggee captcha_persiste. Tests 14/14
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- c1387ea ---
+Tresorie : cycle 10 min -> 4 min (l excedent part au plus 5-6 min apres avoir depasse la reserve, au lieu de 10-12)
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 5fbc91b ---
+Compteur 'Gain réalisé' sur le Portefeuille : somme des reventes moins le prix d'achat des cartes revendues (notifications marketplace_auction_won appariées FIFO par titre, pertes incluses) ; cartes issues de paquets/échanges comptent au prix de vente entier (coût nul). Table flux_wb alimentée par les notifications achat+vente
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- cf11816 ---
+Slots : le tick liste jusqu'a 5 cartes (avant LIMIT 3 -> 3/5 visibles). Relance captcha : pause ramenee a 5 min (retry auto, 1 POST/episode) et sommeil interruptible — un clic sur 'C est resolu' reveille le robot en moins de 5 s au lieu d'attendre le prochain tick. Tests 12/12
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 48ee4cc ---
+Bandeau de demarrage : version reelle du panneau (v12) au lieu de 'Panneau v4/v7' Herite
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 185a842 ---
+Ventes : table ventes_site alimentee par les notifications marketplace_auction_sold (titre+prix parses, reprise incrementale log.jsonl) -> l onglet Ventes affiche TOUTES les ventes, y compris hors bot ; auto-reparation des propositions archivees a tort en expiree quand la notification de vente arrive ; ventes_auto logue le prix de la vente (champ prix). Fix reconcile : ne plus archiver une enchere ACTIVE quand le GET echoue (erreur reseau/captcha) - archivage seulement si le GET est concluant (vendu/expire) ou si la duree est depassee de plus de 10 min
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- e080d27 ---
+Banderole captcha : detection precise (human_verification_required/captcha/anti-bot via event+detail, plus le mot 'human' seul) et effacement automatique des qu'un succes plus recent apparait (pack_opened, post_done 2xx, sniper_bid, captcha_resolu). Bouton Resolu -> event captcha_resolu dedie (l'ancien panneau_action n'etait pas reconnu). Lien configurable via CAPTCHA_URL dans .env (defaut marketplace). packs_auto : evenement pack_human_check dedie au 403 captcha, 'Plus de paquets disponibles' ne declenche plus rien. Tests 9/9
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 490f446 ---
+Banderole captcha cliquable : banniere pulsante sur tous les onglets, clic = ouvre wiki-masters.com/marketplace, bouton Resoudre maintenant + bouton Confirme la resolution -> flag captcha_resolu.flag que ventes_auto consomme pour reprendre les ventes au prochain tick (sans attendre la fin de la pause 45 min). Tests 11/11
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 5e69ce5 ---
+WikiPanneau v11 : (1) graphe evolution - fix division par zero dans drawSpark quand un seul point horaire (NaN -> canvas vide), message zero-point a jour ; (2) reconcile_listings du panneau distingue maintenant vendu/expire via GET /api/marketplace/{id} (avant il archivait tout en 'expire' avec prix NULL, ce qui effacait les ventes reelles du bilan) ; (3) hint Top valeurs mis a jour (filtre v10 par source de ventes reelles, plus par liquidite) + slice(0,5) retire. Dedoublonne le re-GET du sniper fusionne depuis bf2f310
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- 4e0c435 ---
+403 human_verification_required (captcha site) : pause des mises en vente 45 min au lieu de bruler la file — propositions gardees en 'accepted', un seul POST par episode, event human_check_requis pour la banderole du panneau. Tests 10/10
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- bf2f310 ---
+Sniper : verification GET de l'enchere juste avant la mise (skip_fini) — evite les 409 'enchere terminee' quand elle finit entre le scan et le POST
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- da2a8e0 ---
+Sniper : 2 garde-fous anti-409 apres le rejet 'Cette enchere est terminee' - (1) ne vise que les encheres avec >= 20 s restantes, (2) re-GET de l'enchere juste avant le POST, mise annulee si absente ou pas active (sniper_stale) + log get_shape une fois (shape du GET pour affiner)
+
+Co-authored-by: Backlight4252 <Backlight4252@users.noreply.github.com>
+
+--- a7c60fd ---
