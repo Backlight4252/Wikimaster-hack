@@ -1,0 +1,19 @@
+@echo off
+cd /d %USERPROFILE%\wikimasters-bot
+echo [1/6] cookie frais...
+python refresh_cookie.py
+echo [2/6] historique de prix...
+python historique_prix.py
+echo [3/6] transfert des ventes...
+python sales_from_history.py
+echo [4/6] entrainement du modele...
+python entrainer_modele.py
+echo [5/6] flip scan...
+python flip_scan.py
+echo [6/6] robots...
+start "analyse_marche" cmd /k python analyse_marche.py
+timeout /t 2 /nobreak >nul
+start "packs_auto" cmd /k python packs_auto.py
+start "ventes_auto" cmd /k python ventes_auto.py
+echo Tout est lance. Ferme les fenetres pour arreter.
+pause

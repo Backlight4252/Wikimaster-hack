@@ -1,0 +1,161 @@
+"""Lanceur WikiMasters : tout en arriere-plan, PC maintenu eveille.
+Double-clic sur le raccourci du bureau. Arret : python arrete_tout.py
+Logs : lanceur.log, analyse_marche.log, packs_auto.log, ventes_auto.log, sniper.log, tresorie.log, analyse_horaire.log, *_chaine.log"""
+import ctypes
+import os
+import subprocess
+import sys
+import time
+
+DOSSIER = os.path.dirname(os.path.abspath(__file__))
+os.chdir(DOSSIER)
+sys.stdout = open("lanceur.log", "a", encoding="utf-8", buffering=1)
+sys.stderr = sys.stdout
+
+ROBOTS = ("analyse_marche.py", "packs_auto.py", "ventes_auto.py",
+          "sniper.py", "tresorie.py", "panneau.py")
+CHAINE = ("refresh_cookie.py", "historique_prix.py", "sales_from_history.py",
+          "entrainer_modele.py", "flip_scan.py", "analyse_horaire.py")
+MAX_CRASH = 3
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def log(msg):
+    print(time.strftime("[%Y-%m-%d %H:%M:%S] ") + msg, flush=True)
+
+
+def garder_eveille():
+    ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+
+
+def env_utf8():
+    e = dict(os.environ)
+    e["PYTHONIOENCODING"] = "utf-8"
+    e["PYTHONUNBUFFERED"] = "1"
+    return e
+
+
+def lancer_chaine():
+    for script in CHAINE:
+        f = open(script.replace(".py", "_chaine.log"), "a", encoding="utf-8", buffering=1)
+        f.write("\n===== " + time.strftime("%Y-%m-%d %H:%M:%S") + " =====\n")
+        try:
+            subprocess.run([sys.executable, script], stdout=f, stderr=subprocess.STDOUT,
+                           creationflags=subprocess.CREATE_NO_WINDOW, env=env_utf8())
+        finally:
+            f.close()
+        log("chaine : " + script + " termine")
+
+
+def lancer_robot(script):
+    f = open(script.replace(".py", ".log"), "a", encoding="utf-8", buffering=1)
+    try:
+        p = subprocess.Popen([sys.executable, script], stdout=f, stderr=subprocess.STDOUT,
+                             creationflags=subprocess.CREATE_NO_WINDOW, env=env_utf8())
+    finally:
+        f.close()
+    log("lancement " + script + " (pid " + str(p.pid) + ")")
+    return p
+
+
+def purger_logs():
+    for nom in os.listdir(DOSSIER):
+        if not nom.endswith(".log"):
+            continue
+        p = os.path.join(DOSSIER, nom)
+        try:
+            if os.path.getsize(p) > 5 * 1024 * 1024:
+                try:
+                    os.remove(p + ".old")
+                except OSError:
+                    pass
+                os.rename(p, p + ".old")
+                log("log tourne : " + nom)
+        except OSError:
+            pass
+
+
+def verrou_unique():
+    """Verrou OS (msvcrt) : un seul lanceur, meme si demarre.lock est purge."""
+    import msvcrt
+    f = open(os.path.join(DOSSIER, "lanceur.lock"), "a+")
+    try:
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        f.close()
+        return None
+    f.seek(0)
+    f.truncate()
+    f.write(str(os.getpid()))
+    f.flush()
+    return f
+
+
+def main():
+    lock = verrou_unique()
+    if lock is None:
+        log("deja en marche (verrou OS) : rien a faire")
+        return
+    with open("demarre.lock", "w") as f:
+        f.write(str(os.getpid()))
+    procs = {}
+    try:
+        if os.path.exists("stop.txt"):
+            os.remove("stop.txt")
+        log("chaine initiale (cookie, historique, modele, flip)...")
+        lancer_chaine()
+        log("chaine terminee : lancement des robots (total attendu : "
+            + str(len(ROBOTS) + 1) + " processus pythonw, cf. Get-Process)")
+        procs = {s: lancer_robot(s) for s in ROBOTS}
+        echecs = {s: 0 for s in ROBOTS}
+        relance_lente = {}
+        garder_eveille()
+        derniere = time.time()
+        while True:
+            time.sleep(60)
+            garder_eveille()
+            if os.path.exists("stop.txt"):
+                os.remove("stop.txt")
+                for s, p in procs.items():
+                    if s == "panneau.py":
+                        continue
+                    if p.poll() is None:
+                        p.terminate()
+                log("stop demande : robots arretes (panneau laisse tourner)")
+                return
+            if time.time() - derniere >= 6 * 3600:
+                purger_logs()
+                log("chaine periodique (6 h)...")
+                lancer_chaine()
+                derniere = time.time()
+            for s in ROBOTS:
+                p = procs[s]
+                if p.poll() is None:
+                    echecs[s] = 0
+                    continue
+                echecs[s] += 1
+                if echecs[s] < MAX_CRASH:
+                    log(s + " arrete, relance (tentative " + str(echecs[s]) + ")")
+                    procs[s] = lancer_robot(s)
+                elif echecs[s] == MAX_CRASH:
+                    log(s + " : " + str(MAX_CRASH) + " crashes, relance lente toutes les 10 min (voir "
+                        + s.replace(".py", ".log") + ")")
+                    relance_lente[s] = time.time() + 600
+                if s in relance_lente and time.time() >= relance_lente[s]:
+                    relance_lente[s] = time.time() + 600
+                    log(s + " relance lente")
+                    procs[s] = lancer_robot(s)
+    except KeyboardInterrupt:
+        for s, p in procs.items():
+            if s == "panneau.py":
+                continue
+            if p.poll() is None:
+                p.terminate()
+        log("interrompu : robots arretes")
+    finally:
+        if os.path.exists("demarre.lock"):
+            os.remove("demarre.lock")
+
+
+main()

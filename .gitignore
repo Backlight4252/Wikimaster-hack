@@ -1,0 +1,27 @@
+# secrets & donnees locales — jamais comites
+.env
+*.env.bak
+
+# base locale
+bot.db
+bot.db-wal
+bot.db-shm
+
+# logs & etat runtime
+log.jsonl
+*.log
+*.log.*
+*.lock
+stop.txt
+deja_lance*
+
+# artefacts generes par le dashboard
+dashboard.html
+dashboard_data.js
+
+# sauvegardes de patches
+*.bak_*
+
+# python
+__pycache__/
+*.pyc
