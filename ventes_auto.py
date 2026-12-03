@@ -220,6 +220,14 @@ def sales_tick(db, session):
         for pid, cid, price, dur, shiny in acc:
             if slots <= 0:
                 break
+            if cid in blacklist:
+                # blacklistee APRES son acceptation : on ne la vend pas (la
+                # blacklist n'etait verifiee qu'a la generation des propositions)
+                db.execute("UPDATE proposals SET status='refusee' WHERE id=?", (pid,))
+                db.commit()
+                log("listing_skip", card=cid[:8],
+                    note="carte blacklistee depuis son acceptation : retiree de la file, pas de mise en vente")
+                continue
             if time.time() - _HUMAN_TS[0] < HUMAN_PAUSE:
                 log("listing_pause",
                     note="captcha site : mises en vente en pause 5 min, propositions gardees en file")
