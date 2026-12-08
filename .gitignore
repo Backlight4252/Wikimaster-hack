@@ -1,0 +1,40 @@
+# secrets & donnees locales — jamais comites
+.env
+*.env.bak
+
+# base locale
+bot.db
+bot.db-wal
+bot.db-shm
+
+# logs & etat runtime
+log.jsonl
+*.log
+*.log.*
+*.lock
+stop.txt
+deja_lance*
+
+# artefacts generes par le dashboard
+dashboard.html
+dashboard_data.js
+
+# sauvegardes de patches
+*.bak_*
+
+# python
+__pycache__/
+*.pyc
+
+# etat runtime divers
+*.flag
+.panneau_vu.json
+.panneau_lock
+
+# archives locales volumineuses (snapshots quotidiens, hors git)
+archive/
+
+# audits : garder les rapports .md, exclure les binaires lourds
+A reprendre/audits/*.png
+A reprendre/audits/*.docx
+A reprendre/audits/*_results.json

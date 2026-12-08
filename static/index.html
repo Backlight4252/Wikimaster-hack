@@ -1,0 +1,46 @@
+<!DOCTYPE html><html lang="fr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WikiPanneau</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2310161b'/><text x='16' y='23' font-size='19' font-weight='bold' text-anchor='middle' fill='%23e6b551'>W</text></svg>">
+<link rel="stylesheet" href="/static/style.css">
+</head><body>
+
+<div id="login">
+  <form id="loginform" class="plate lcard" autocomplete="off">
+    <div class="logo"><span class="w">Wiki</span>Panneau</div>
+    <p>Espace privé — entre ton code PIN</p>
+    <input id="pin" type="password" inputmode="numeric" maxlength="4" placeholder="&bull;&bull;&bull;&bull;" aria-label="Code PIN">
+    <button class="btn pri" type="submit">Entrer</button>
+    <div id="lerr" role="alert"></div>
+  </form>
+</div>
+
+<nav id="nav" hidden aria-label="Sections du panneau">
+  <div class="logo"><span class="w">Wiki</span>Panneau<small>Centre de contrôle</small></div>
+  <a href="#" data-t="port" aria-current="page">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 17l5-6 4 3 6-8 3 4"/></svg>
+    <span class="tx">Portefeuille</span></a>
+  <a href="#" data-t="val">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 12l2 2 4-5"/><circle cx="12" cy="12" r="9"/></svg>
+    <span class="tx">À valider</span><span class="bdg hot" id="bval">0</span></a>
+  <a href="#" data-t="acc">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+    <span class="tx">Acceptées</span><span class="bdg" id="bacc">0</span></a>
+  <a href="#" data-t="ventes">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18l-2 9H5L3 6z"/><circle cx="9" cy="20" r="1"/><circle cx="17" cy="20" r="1"/></svg>
+    <span class="tx">Ventes</span><span class="bdg" id="bven">0</span></a>
+  <a href="#" data-t="logs">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+    <span class="tx">Logs</span></a>
+  <a href="#" data-t="sante">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21C7 17 3 13.5 3 9.5 3 7 5 5 7.5 5c1.7 0 3.3.9 4.5 2.4C13.2 5.9 14.8 5 16.5 5 19 5 21 7 21 9.5c0 4-4 7.5-9 11.5z"/></svg>
+    <span class="tx">Santé</span></a>
+  <div class="foot">Wikibidous réels<br><b id="fwb">—</b> wb</div>
+</nav>
+
+<main id="main" hidden></main>
+<div id="toasts" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+</body></html>
