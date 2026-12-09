@@ -20,6 +20,10 @@
  *  S5  401 confirmé au ping → tentative d'envoi (chemin rechargerPage) ;
  *  S6  aucun envoi raté n'arme le throttle : dès qu'une source réapparaît,
  *      le POST part (pas de blocage 10 min par un essai vide).
+ *  S7  (v2.9) le userscript ne POSTe JAMAIS /api/packs/open lui-même, même
+ *      quand captcha.packs change dans /etat (flux re-POST retiré : blocage
+ *      anti-bot 08-09/12 auto-entretenu) ; l'alerte captcha et le flux
+ *      cookie restent.
  */
 'use strict';
 const fs = require('fs');
@@ -53,6 +57,19 @@ function check(ok, msg) {
 }
 async function videMicrotaches() { await new Promise(r => reelSetTimeout(r, 0)); }
 
+// Laisse une éventuelle boucle de retry « attendreSuccesPack → ouvrirPaquet »
+// se manifester : on tick jusqu'à 12 fois le premier intervalle de 3 s actif
+// (≈ 36 s simulées — seuil où l'ancien code relançait son POST packs/open).
+// Après le fix v2.9 cet intervalle n'existe plus : le drain ne fait rien.
+async function drainerBoucleRetry(h) {
+  const ivl = h.intervalles.filter(x => x.ms === 3000 && x.actif !== false)[0];
+  if (!ivl) return;
+  for (let k = 0; k < 12; k++) {
+    if (ivl.actif === false) return;
+    await h.iv.tick({ ms: 3000, fn: ivl.fn });
+  }
+}
+
 // Un scénario = un monde neuf (stubs + horloge simulée + éval du script).
 async function scenario(titre, opts, fn) {
   console.log(titre);
@@ -69,8 +86,11 @@ async function scenario(titre, opts, fn) {
   };
   globalThis.setTimeout = (fn2, ms) => { timeouts.push({ fn: fn2, ms: ms || 0 }); return timeouts.length; };
   globalThis.clearTimeout = () => {};
-  globalThis.setInterval = (fn2, ms) => { intervalles.push({ fn: fn2, ms: ms }); return intervalles.length; };
-  globalThis.clearInterval = () => {};
+  globalThis.setInterval = (fn2, ms) => { intervalles.push({ fn: fn2, ms: ms, actif: true }); return intervalles.length; };
+  globalThis.clearInterval = (id) => {  // réaliste : l'intervalle clearé ne tick plus
+    const x = intervalles[id - 1];
+    if (x) x.actif = false;
+  };
   globalThis.Notification = undefined;          // notifications indispo : silencieux
   globalThis.document = {
     title: 'WikiMasters', body: null,           // body null : surveilleExpiree() sort
@@ -84,7 +104,7 @@ async function scenario(titre, opts, fn) {
   globalThis.window = { scrollBy() {} };
   globalThis.XMLHttpRequest = function () {};
   globalThis.XMLHttpRequest.prototype = { open() {}, send() {}, addEventListener() {} };
-  globalThis.fetch = function () {
+  globalThis.fetch = opts.fetchImpl || function () {
     const st = opts.statutFetch || 200;
     return Promise.resolve({ status: st, ok: st < 400,
       text: () => Promise.resolve('{}'), clone() { return this; } });
@@ -100,7 +120,11 @@ async function scenario(titre, opts, fn) {
     } else if (url.indexOf('127.0.0.1:8766/xhr') !== -1) {
       if (opt.onload) opt.onload({ status: 200, responseText: '{"ok":true,"notees":1}', responseHeaders: '' });
     } else if (url.indexOf('127.0.0.1:8766/') !== -1) {
-      if (opt.onload) opt.onload({ status: 200, responseText: '{"captcha":{"packs":null,"vente":null},"session":{"ko":false},"now":"x"}', responseHeaders: '' });
+      // réponse /etat paramétrable (S7) : fonction évaluée à CHAQUE appel
+      const reponseEtat = (typeof opts.etatReponse === 'function')
+        ? opts.etatReponse(url)
+        : (opts.etatReponse || '{"captcha":{"packs":null,"vente":null},"session":{"ko":false},"now":"x"}');
+      if (opt.onload) opt.onload({ status: 200, responseText: reponseEtat, responseHeaders: '' });
     } else if (url === 'https://www.wiki-masters.com/') {
       if (opt.onload) opt.onload({ status: 200, responseText: '<html></html>', responseHeaders: opts.setCookiePage || '' });
     } else if (url.indexOf('/api/wikibidous') !== -1) {
@@ -195,6 +219,53 @@ async function main() {
     await h.iv.tick(h.iv.parNom('envoyeCookie'));
     check(h.postsCookie.length === 1,
       'dès que le cookie existe, le POST suivant part (trouvé : ' + h.postsCookie.length + ')');
+  });
+
+  // S7 — v2.9 : le userscript ne POSTe JAMAIS /api/packs/open lui-même.
+  // Bug caractérisé (08-09/12/2026) : le site est en blocage anti-bot
+  // (403 human_verification_required) ; chaque 403 (robots OU clics manuels)
+  // change captcha.packs dans GET /etat → l'ancien fluxPaquet re-POSTait
+  // /api/packs/open 60 s plus tard (jusqu'à 8 retries) → le blocage
+  // s'auto-entretenait et le widget Turnstile ne pouvait jamais aboutir.
+  let packsEtat = null;                // état captcha.packs servi par /etat
+  let postsPackOpen = 0;               // POST /api/packs/open émis par le script
+  await scenario('S7 — captcha.packs change : AUCUN POST /api/packs/open (flux retiré v2.9)', {
+    etatReponse: () => JSON.stringify({ captcha: { packs: packsEtat, vente: null },
+      session: { ko: false }, now: 'x' }),
+    fetchImpl: function (url) {
+      if (String(url).indexOf('/api/packs/open') !== -1) {
+        postsPackOpen++;
+        return Promise.resolve({ status: 403, ok: false,
+          text: () => Promise.resolve('{"error":"human_verification_required"}'),
+          clone() { return this; } });
+      }
+      return Promise.resolve({ status: 200, ok: true,
+        text: () => Promise.resolve('{}'), clone() { return this; } });
+    },
+  }, async (h) => {
+    const ivSurveille = h.iv.parNom('surveille');
+    check(!!ivSurveille, "l'intervalle surveille (/etat) existe toujours");
+    await h.iv.tick(ivSurveille);            // état initial : packs null
+    check(postsPackOpen === 0,
+      'sans captcha.packs : aucun POST packs/open (trouvé : ' + postsPackOpen + ')');
+    check(h.postsCookie.length === 0,
+      'sans captcha.packs : aucun POST /cookie (trouvé : ' + h.postsCookie.length + ')');
+    // épisode 1 : la stack enregistre un 403 (robots) → captcha.packs change
+    packsEtat = '2026-12-08T22:47:00Z';
+    await h.iv.tick(ivSurveille);
+    await drainerBoucleRetry(h);             // laisse la vieille boucle se manifester
+    check(postsPackOpen === 0,
+      'captcha.packs change : AUCUN POST /api/packs/open (trouvé : ' + postsPackOpen + ')');
+    check(h.postsCookie.length >= 1,
+      'le flux cookie reste vivant pendant l épisode captcha (POST /cookie : '
+      + h.postsCookie.length + ')');
+    // épisode 2 : un nouveau 403 (robot ou clic manuel) → nouveau captcha.packs
+    packsEtat = '2026-12-08T22:48:30Z';
+    await h.iv.tick(ivSurveille);
+    await drainerBoucleRetry(h);
+    check(postsPackOpen === 0,
+      'nouveau captcha.packs : toujours AUCUN POST /api/packs/open (trouvé : '
+      + postsPackOpen + ')');
   });
 
   // fixture pour le test de chaîne python (POST réel vers la copie 8767)
