@@ -42,8 +42,8 @@ DANS un onglet ouvert sur wiki-masters.com (à laisser ouvert, épinglé) et :
 2. Icône Tampermonkey → ouvrir le script « garde-session » existant ou
    **Créer un nouveau script**.
 3. Remplacer TOUT le contenu par le fichier
-   `docs/wikimasters_garde_session.user.js` (**v2.8** — vérifier la ligne
-   `// @version 2.8` en tête du fichier), puis **Ctrl+S**. Tampermonkey
+   `docs/wikimasters_garde_session.user.js` (**v2.9** — vérifier la ligne
+   `// @version 2.9` en tête du fichier), puis **Ctrl+S**. Tampermonkey
    demandera d'autoriser l'accès à `127.0.0.1` et `www.wiki-masters.com` :
    accepter.
 4. Ouvrir un onglet https://www.wiki-masters.com/ et **le laisser ouvert**

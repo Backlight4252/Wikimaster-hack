@@ -559,7 +559,7 @@ def api_post(session, path, payload=None, use_bypass=False):
         backoff_declenche(_retry_after(r))
         return {"__error__": "rate_limited", "__sent__": False}
     if r.status_code >= 400:
-        log("post_rejected", path=path, status=r.status_code, body=str(r.text)[:120])
+        log("post_rejected", path=path, status=r.status_code, body=str(r.text)[:800])
         corps = {}
         try:
             corps = r.json()
