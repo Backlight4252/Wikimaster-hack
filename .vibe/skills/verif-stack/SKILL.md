@@ -34,7 +34,7 @@ modification inachevée.
 | `wiki_api.py` — endpoint GET ajouté/changé | 1 ligne dans la liste des endpoints + champ attendu pris chez le robot appelant | `sequence_complete()` → tuple `("nom", "/api/...", params, "champ")` |
 | `wiki_api.py` — endpoint POST uniquement | RIEN de nouveau : interdiction absolue de le tester (lecture seule) | — |
 | Nouveau robot `*.py` avec son log `x.log` | 1 ligne dans `LOGS_CHAINES` (max_h = 2× sa cadence, bloquant=False) | `LOGS_CHAINES` |
-| `refresh_cookie.py` / chaîne 6 h | log `refresh_cookie_chaine.log` bloquant à 7 h + `verif_token()` | `LOGS_CHAINES` + `verif_token()` |
+| `refresh_cookie.py` / refresh périodique 45 min | log `refresh_cookie_chaine.log` bloquant à 1,5 h (09/12, était 7 h) + `verif_token()` | `LOGS_CHAINES` + `verif_token()` |
 | `panneau.py` — route/locale ou `static/` | `verif_panneau()` (UI servie + `/api/state`) ; port via `PANEL_PORT` | `verif_panneau()` |
 | `dashboard.py` — fichier généré ou cadence | `verif_dashboard()` (fraîcheur `dashboard_data.js`) | `verif_dashboard()` |
 | `bot.db` — table critique nouvelle | `verif_bdd()` fait un SELECT lecture seule ; l'étendre seulement si la table peut casser les robots | `verif_bdd()` |
@@ -65,8 +65,9 @@ modification inachevée.
   (`peu_fiable`, `relist`, `est`) : ajoutées le 07/12/2026 avec l'estimation
   niveau 2 (ancre ventes réelles, shrinkage, drift, dégressivité -5 %/relance).
   Console : lancer verifie_site.py avec `PYTHONIOENCODING=utf-8` sous Git Bash
-  (les ✓ plantent en cp1252 sinon).
-- Chaîne critique : `refresh_cookie_chaine.log` muet > 7 h = problème bloquant.
+  (les ✓ plantaient en cp1252 en sortie capturée ; depuis le 09/12, `_sortie_utf8()` force l'UTF-8).
+- Chaîne critique : `refresh_cookie_chaine.log` muet > 1,5 h = problème bloquant
+  (refresh périodique 45 min ; ancien seuil 7 h levé le 09/12).
 - Blacklist : depuis le 07/12/2026 (vente de Nintendo 64 malgré un refus
   panneau), le refus écrit dans la table `blacklist` de bot.db (durable) ET
   dans blacklist.txt (ID + titre) ; sources fusionnées par

@@ -1578,6 +1578,228 @@ class TestBilanConseils(unittest.TestCase):
                             "alerte '%s' sans conseil dans CONSEILS" % alerte)
 
 
+# --------------------------------------------------------------------------
+# 16. verifie_site — CARACTERISATION des majeurs de l'audit (chantier M1-M4).
+#     Méthode (Michael Feathers) : chaque test pince le comportement ACTUEL
+#     (quirk inclus, note « quirk actuel ») AVANT toute modification. Après
+#     correction, un quirk qui casse = décision explicite documentée dans le
+#     verdict du correcteur, jamais un test affaibli en silence.
+#     Aucun réseau : FakeResp seulement ; aucun .env lu ni affiché.
+# --------------------------------------------------------------------------
+
+class TestVerifieSiteCaracterisation(unittest.TestCase):
+
+    def _session(self, resp):
+        # session factice : session.get(...) -> resp, sans réseau
+        return type("FakeS", (), {"get": staticmethod(lambda *a, **k: resp)})()
+
+    def _capture_log(self):
+        # capture les evenements w.log sans toucher log.jsonl ; retourne
+        # (liste des events, ancien log a restaurer)
+        import io as _io
+        from contextlib import redirect_stdout as _rs
+        events = []
+        old = verifie_site.w.log
+        verifie_site.w.log = lambda *a, **k: events.append(a[0] if a else "")
+        return events, old, _io, _rs
+
+    def test_repro1_401_get_simple_note_auth_ko_pour_recharge_env(self):
+        """CONFRONTATION (majeur 1) : ce test pinçait le quirk « le 401 vu par
+        get_simple ne pose pas _AUTH_KO_TS » (vert avant fix). Décision
+        09/12 : changement VOLONTAIRE — verifie_site n'utilise pas
+        wiki_api.api_get (seul poseur du ts, wiki_api.py:498), donc
+        auth_ko_recent() restait faux pour toujours et le recharge_env() de
+        boucle() était du code mort (.env jamais rechargé, 401 en boucle).
+        Nouvel oracle : après un 401, get_simple pose le ts, comme api_get."""
+        events, old, io_, rs_ = self._capture_log()
+        # isolation d'etat global : _AUTH_KO_TS est partage avec toute la
+        # suite (test_erreur_reseau_et_401... pose un 401 < 120 s avant ce
+        # test). Protocole : figer a 0.0 -> appeler get_simple -> MESURER
+        # l'etat laissé -> restaurer (l'assertion porte sur la mesure, jamais
+        # sur l'etat apres restauration).
+        _ts = verifie_site.w._AUTH_KO_TS[0]
+        verifie_site.w._AUTH_KO_TS[0] = 0.0
+        try:
+            with rs_(io_.StringIO()):
+                verifie_site.get_simple(self._session(FakeResp(status=401)),
+                                        "/api/wikibidous")
+            ts_apres = verifie_site.w._AUTH_KO_TS[0]
+        finally:
+            verifie_site.w.log = old
+            verifie_site.w._AUTH_KO_TS[0] = _ts
+        self.assertGreater(ts_apres, 0.0,
+                           "le 401 vu par get_simple doit poser _AUTH_KO_TS (comme api_get)")
+        # et un 200 ne doit PAS poser le ts (seul le 401 marque la session ko)
+        verifie_site.w._AUTH_KO_TS[0] = 0.0
+        try:
+            with rs_(io_.StringIO()):
+                verifie_site.get_simple(self._session(FakeResp(status=200)),
+                                        "/api/wikibidous")
+            ts_apres = verifie_site.w._AUTH_KO_TS[0]
+        finally:
+            verifie_site.w.log = old
+            verifie_site.w._AUTH_KO_TS[0] = _ts
+        self.assertEqual(ts_apres, 0.0, "un 200 ne doit pas marquer la session comme ko")
+
+    def test_repro2_symbole_unicode_passe_en_sortie_captee_cp1252(self):
+        """CONFRONTATION (majeur 2) : ce test pinçait le crash
+        UnicodeEncodeError d'un ✓ en sortie cp1252 capturée (vert avant fix).
+        Décision 09/12 : changement VOLONTAIRE — _sortie_utf8() reconfigure
+        stdout/stderr en UTF-8 (errors=replace) au chargement du module : le
+        script doit survivre a une sortie captee (pipe/.bat) et finir avec un
+        code retour diagnostic."""
+        import io as _io
+        import subprocess
+        probe = os.path.join(_TMP, "_probe_cp1252.py")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("# -*- coding: utf-8 -*-\n"
+                    "import io, sys\n"
+                    "sys.stdout = io.TextIOWrapper(sys.stdout.buffer, "
+                    "encoding='cp1252', errors='strict')\n"
+                    "sys.path.insert(0, %r)\n"
+                    "import verifie_site\n"
+                    "verifie_site.verdict('\\u2713', 'probe sortie captee')\n"
+                    "print('PROBE_OK')\n" % REPO)
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PYTHONIOENCODING", "PYTHONUTF8",
+                            "PYTHONLEGACYWINDOWSSTDIO")}
+        p = subprocess.run([sys.executable, probe], capture_output=True,
+                           env=env, cwd=_TMP, timeout=60)
+        self.assertEqual(p.returncode, 0,
+                         "probe cp1252 doit finir code 0 : " + p.stderr.decode("utf-8", "replace")[:200])
+        self.assertIn("PROBE_OK", p.stdout.decode("utf-8", "replace"))
+        self.assertIn("\u2713", p.stdout.decode("utf-8", "replace"),
+                      "le symbole doit sortir (UTF-8), pas etre avale")
+
+    def test_quirk3_age_heures_depend_du_cwd(self):
+        """Quirk pincé puis CONSERVÉ (décision 09/12) : _age_heures reste une
+        primitive relative au chemin RECÇU — l'ancrage CWD-independent est
+        fait par les appelants via _chemin() (voir
+        test_repro3_chemins_ancres_independants_du_cwd)."""
+        import io as _io
+        from contextlib import redirect_stdout as _rs
+        sonde = os.path.join(_TMP, "verifie_probe_cwd.tmp")
+        open(sonde, "w").close()
+        try:
+            # lecture relative au CWD courant (_TMP) : trouvée
+            age = verifie_site._age_heures("verifie_probe_cwd.tmp")
+            # preuve de dépendance : un autre CWD ne voit plus la sonde
+            os.chdir(REPO)
+            try:
+                age_autre_cwd = verifie_site._age_heures("verifie_probe_cwd.tmp")
+            finally:
+                os.chdir(_TMP)
+        finally:
+            os.remove(sonde)
+        self.assertIsNotNone(age, "lecture relative au chemin recu (primitive)")
+        self.assertIsNone(age_autre_cwd,
+                          "primitive : le meme nom n'est pas vu depuis un autre CWD")
+
+    def test_repro3_chemins_ancres_independants_du_cwd(self):
+        """Exigence (majeur 3) : tous les fichiers locaux (bot.db, log.jsonl,
+        dashboard_data.js, blacklist.txt, logs de chaines, .bat) sont ancrés à
+        RACINE (dossier du script, comme wiki_api.BASE_DIR/AUD-23) via
+        _chemin()/ _db_ro() — plus aucune dépendance au CWD. Avant fix : pas
+        de RACINE/_chemin du tout (AttributeError) et des chemins nus."""
+        import io as _io
+        from contextlib import redirect_stdout as _rs
+        sonde = "verifie_probe_ancrage.tmp"
+        open(os.path.join(_TMP, sonde), "w").close()
+        _racine = verifie_site.RACINE          # isolation : restaurer l'ancre
+        try:
+            os.chdir(REPO)                      # CWD ≠ racine des données testées
+            try:
+                verifie_site.RACINE = _TMP      # surcharge test du point d'ancrage
+                age = verifie_site._age_heures(verifie_site._chemin(sonde))
+                # l'URI sqlite doit pointer RACINE avec des / (URI sqlite)
+                uri = verifie_site._db_ro()
+            finally:
+                os.chdir(_TMP)
+        finally:
+            verifie_site.RACINE = _racine
+            os.remove(os.path.join(_TMP, sonde))
+        self.assertIsNotNone(age, "_chemin doit ancrer à RACINE, pas au CWD")
+        self.assertTrue(uri.startswith("file:" + _TMP.replace(os.sep, "/")),
+                        "l'URI bot.db doit etre ancrée à RACINE : " + uri)
+        self.assertIn("?mode=ro", uri, "l'URI doit rester lecture seule")
+        # et les .bat essentiels doivent etre cherchés à RACINE (où ils sont)
+        import inspect
+        src = inspect.getsource(verifie_site.verif_chaines)
+        self.assertIn("_chemin(b)", src, "les .bat essentiels doivent passer par _chemin")
+
+    def test_repro4_429_accueil_est_logge_rate_limit(self):
+        """CONFRONTATION (majeur 4) : ce test pinçait le quirk « un 429 sur
+        l'accueil retourne 'site' sans AUCUN w.log » (vert avant fix).
+        Décision 09/12 : changement VOLONTAIRE — l'accueil logge
+        rate_limited (comme verif_session et verif_endpoint) et retourne
+        'rate_limit' ; les autres statuts anormaux loggent http_unexpected.
+        Sans ca, log.jsonl n'enregistre rien et le panneau ne traduit jamais
+        l'evenement pour l'accueil."""
+        events, old, io_, rs_ = self._capture_log()
+        try:
+            with rs_(io_.StringIO()):
+                p, ms = verifie_site.verif_site_joignable(
+                    self._session(FakeResp(status=429, headers={})))
+        finally:
+            verifie_site.w.log = old
+        self.assertEqual(p, "rate_limit", "429 accueil doit classer rate_limit")
+        self.assertIn("rate_limited", events,
+                      "429 accueil doit etre logge rate_limited ( Retry-After audible par le panneau)")
+        # statut anormal non-429 : loggé http_unexpected, classé site
+        events2, old2, io_, rs_ = self._capture_log()
+        try:
+            with rs_(io_.StringIO()):
+                p2, _ = verifie_site.verif_site_joignable(
+                    self._session(FakeResp(status=500, headers={})))
+        finally:
+            verifie_site.w.log = old2
+        self.assertEqual(p2, "site")
+        self.assertIn("http_unexpected", events2,
+                      "statut anormal de l'accueil doit etre loggé http_unexpected")
+
+    def test_repro5_boucle_demarre_le_watchdog_avant_la_boucle(self):
+        """CONFRONTATION (majeur 5) : ce test pinçait le quirk « boucle() ne
+        démarre jamais start_watchdog » (vert avant fix). Décision 09/12 :
+        changement VOLONTAIRE — boucle() démarre le watchdog anti-blocage
+        après le verrou OS, calibré ~3x la période (plancher 30 min, doc
+        wiki_api.start_watchdog), comme tous les robots."""
+        import io as _io
+        from contextlib import redirect_stdout as _rs
+        stop = os.path.join(_TMP, "stop.txt")   # check_stop() vrai : 0 iteration
+        open(stop, "w").close()
+        appels = []
+        _iu, _sw = verifie_site.w.instance_unique, verifie_site.w.start_watchdog
+        verifie_site.w.instance_unique = lambda nom: object()
+        verifie_site.w.start_watchdog = lambda *a, **k: appels.append(a)
+        try:
+            with _rs(_io.StringIO()):
+                verifie_site.boucle(10)
+        finally:
+            verifie_site.w.instance_unique = _iu
+            verifie_site.w.start_watchdog = _sw
+            os.remove(stop)
+        self.assertEqual(len(appels), 1,
+                         "boucle() doit demarrer le watchdog une fois, avant la boucle")
+        self.assertGreaterEqual(appels[0][0], 30,
+                                "seuil watchdog >= 30 min (tour complet pire cas ~4 min)")
+
+    def test_repro6_seuil_refresh_cookie_aligne_sur_45min(self):
+        """CONFRONTATION (majeur 6) : ce test pinçait le seuil 7.0 h (vert
+        avant fix), hérité de l'époque « chaîne toutes les 6 h ». Décision
+        09/12 : changement VOLONTAIRE — demarre_tout.py:22 :
+        REFRESH_COOKIE_EVERY = 45*60 s (mesure du 07/12, tokens 40-60 min).
+        Nouvel oracle : seuil bloquant entre 1 h (1 cycle) et 2 h (au-delà,
+        le token est déjà mort ~5 cycles avant l'alerte)."""
+        seuils = [(f, h, bloq) for f, h, bloq in verifie_site.LOGS_CHAINES
+                  if f == "refresh_cookie_chaine.log"]
+        self.assertEqual(len(seuils), 1)
+        _f, seuil, bloq = seuils[0]
+        self.assertTrue(bloq, "refresh_cookie muet doit rester bloquant (code retour 1)")
+        self.assertGreaterEqual(seuil, 1.0, "au moins 1 cycle complet (45 min) avant alerte")
+        self.assertLessEqual(seuil, 2.0,
+                             "au-dela de 2 cycles (~90 min) le token est mort : seuil max 2 h")
+
+
 if __name__ == "__main__":
     print("Repertoire de test :", _TMP)
     unittest.main(verbosity=2)

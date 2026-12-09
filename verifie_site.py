@@ -3,12 +3,12 @@ Aucun POST/DELETE/PUT/PATCH (le double verrou n'est meme pas sollicite) :
 cette verif ne peut jamais ecrire sur le compte, contourner un captcha ou
 rejouer une action. Verifs basees sur tout ce que le projet sait du site :
   - session (cookie Supabase + Bearer) : 401 = cookie expire -> refresh_cookie.py
-  - token .env : expires_at (~1 h de vie) -> si < 15 min, la chaine 6 h doit passer
+  - token .env : expires_at (~1 h de vie) -> si < 15 min, la chaine de maintenance doit passer
   - 429 : le site limite le rythme -> attendre, JAMAIS insister
   - captcha / verification humaine : arret propre, resolution manuelle Firefox
   - structure des endpoints : un changement de format casse les robots sans bruit
   - composants locaux : panneau (port PANEL_PORT), dashboard (dashboard_data.js),
-    bot.db en lecture seule, fraicheur des logs des chaines (refresh_cookie 6 h)
+    bot.db en lecture seule, fraicheur des logs des chaines (refresh_cookie, 45 min)
 Chaque anomalie est logguee dans log.jsonl avec les evenements que le panneau
 traduit deja (session_ok, session_failed, rate_limited, http_error...).
 Apres toute modification de la stack (endpoint, robot, composant, log), ce
@@ -33,13 +33,43 @@ import requests
 
 import wiki_api as w
 
+
+def _sortie_utf8():
+    """Sortie en UTF-8 meme capturee (pipe, .bat, CI). Sous Windows, une
+    sortie non-console herite de cp1252 : le premier symbole Unicode
+    (✓/✗/⚠/═) leve UnicodeEncodeError et tue la verification sans aucun
+    diagnostic (code != 0). Sans effet si stdout est remplace (tests)."""
+    for _f in (sys.stdout, sys.stderr):
+        if hasattr(_f, "reconfigure"):
+            try:
+                _f.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
+_sortie_utf8()
+
 BASE = w.BASE_URL
+# Ancrage des fichiers locaux au dossier du script (comme wiki_api.BASE_DIR) :
+# verifie_site doit trouver bot.db, log.jsonl, les logs de chaines et les .bat
+# quel que soit le repertoire courant (lance depuis un autre CWD, tout etait
+# « absent » -> faux negatifs sur toutes les verifs locales).
+RACINE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _chemin(nom):
+    return nom if os.path.isabs(nom) else os.path.join(RACINE, nom)
+
+
+def _db_ro():
+    """URI sqlite lecture seule de bot.db, ancrée à RACINE (l'URI exige des /)."""
+    return "file:" + _chemin("bot.db").replace(os.sep, "/") + "?mode=ro"
 CAPTCHES_MARQUEURS = ("captcha", "human_verification", "anti-bot", "vérification humaine",
                       "verification humaine", "just a moment", "challenge-platform")
 CONSEILS = {
     "site": "Site injoignable ou anormal : reessaie dans quelques minutes ; si le panneau "
             "affiche des donnees perimees, c'est la cause probable.",
-    "session": "Session expiree : lance refresh_cookie.py (ou attends la chaine 6 h) puis relance.",
+    "session": "Session expiree : lance refresh_cookie.py (ou attends la chaine de maintenance) puis relance.",
     "token": "Token du .env expire : refresh_cookie.py le reconstruit depuis Firefox.",
     "rate_limit": "Le site limite le rythme : attends quelques minutes, ne relance pas en boucle serree.",
     "captcha": "Verification humaine demandee : resous-la dans Firefox puis relance. Aucun "
@@ -50,8 +80,9 @@ CONSEILS = {
                  "- relance dashboard.bat.",
     "bdd": "bot.db illisible en lecture seule : ne lance aucun robot et investigue "
            "(disque plein, antivirus, WAL corrompu).",
-    "chaine": "La chaine 6 h (refresh_cookie) n'a rien ecrit depuis plus de 7 h : le token "
-              "expirera sans etre renouvele - relance la chaine (demarre_tout.bat).",
+    "chaine": "La chaine de maintenance (refresh_cookie, toutes les 45 min) n'a rien ecrit "
+              "depuis plus de 1 h30 : le token expirera sans etre renouvele - relance la "
+              "chaine (demarre_tout.bat).",
     "watchdog": "Redemarrages watchdog recurrents en 24 h : un robot se bloque souvent "
                 "(site ou reseau lent, ou veille S0 du PC : kills en grappe au reveil). "
                 "Compare l'heure des watchdog_kill de log.jsonl aux reveils du PC : tous "
@@ -69,6 +100,13 @@ def get_simple(session, path, params=None):
     """GET brut sans retry 429 : le but est de RAPPORTER, pas d'insister."""
     t0 = time.perf_counter()
     r = session.get(BASE + path, params=params, timeout=20)
+    if r.status_code == 401:
+        # verifie_site n'utilise pas wiki_api.api_get (le seul endroit qui
+        # pose _AUTH_KO_TS) : sans cette ligne, auth_ko_recent() reste faux
+        # pour toujours et le recharge_env() de boucle() ne s'executait
+        # jamais — .env jamais recharge, 401 repetes en boucle meme apres un
+        # refresh_cookie. Meme convention qu'api_get (wiki_api.py:498).
+        w._AUTH_KO_TS[0] = time.time()
     return r, round((time.perf_counter() - t0) * 1000)
 
 
@@ -104,6 +142,13 @@ def verif_site_joignable(session):
         verdict("✗", f"challenge/blocage en acces libre (HTTP {r.status_code}) - "
                      f"resous la verification dans Firefox, n'insiste pas")
         return "captcha", ms
+    if r.status_code == 429:
+        wait = r.headers.get("Retry-After", "?")
+        w.log("rate_limited", verif="site", wait=wait,
+              note="429 sur l'accueil : le site limite - attendre avant toute verification")
+        verdict("✗", f"429 sur l'accueil (Retry-After: {wait}) - le site demande un ralentissement")
+        return "rate_limit", ms
+    w.log("http_unexpected", verif="site", status=r.status_code)
     verdict("⚠", f"accueil HTTP {r.status_code} en {ms} ms (le site repond mais anormal)")
     return "site", ms
 
@@ -124,7 +169,7 @@ def verif_session(session):
         return "rate_limit", ms
     if r.status_code == 401:
         w.log("session_failed", verif="session", status=401,
-              note="cookie/token refuses - lance refresh_cookie.py (ou attends la chaine 6 h)")
+              note="cookie/token refuses - lance refresh_cookie.py (ou attends la chaine de maintenance)")
         verdict("✗", "401 : session expiree - lance refresh_cookie.py pour un cookie frais")
         return "session", ms
     if r.status_code != 200:
@@ -157,8 +202,8 @@ def verif_token():
         return "token"
     if reste < 900:
         w.log("site_verif", verif="token", reste_min=round(reste / 60),
-              note="token bientot expire : la chaine 6 h (refresh_cookie) doit passer")
-        verdict("⚠", f"token expire dans {round(reste / 60)} min - laisse la chaine 6 h rafraichir ; "
+              note="token bientot expire : la chaine de maintenance (refresh_cookie) doit passer")
+        verdict("⚠", f"token expire dans {round(reste / 60)} min - laisse la chaine de maintenance rafraichir ; "
                      f"lance refresh_cookie.py seulement si les robots prennent des 401")
         return None
     verdict("✓", f"token valide encore {round(reste / 60)} min")
@@ -226,11 +271,15 @@ def verif_horloge(session):
 PANEL_PORT = int(os.environ.get("PANEL_PORT", "8765"))
 
 # logs des chaines : age max avant alerte, et bloquant ou non.
-# refresh_cookie tourne toutes les 6 h : au-dela de 7 h sans ecriture, le token
-# expirera sans etre renouvele -> bloquant. Les autres robots ont des rythmes
-# variables : au-dela de 24 h on alerte sans bloquer le code retour.
+# refresh_cookie est relance par demarre_tout toutes les 45 min
+# (REFRESH_COOKIE_EVERY = 45*60, demarre_tout.py:22, mesure du 07/12) :
+# au-dela de 1 h30 sans ecriture (2 cycles manques), le token est deja
+# mort ou meurt imminent -> bloquant. L'ancien seuil 7 h datait de
+# l'epoque « chaine toutes les 6 h » : l'alerte arrivait ~9 cycles trop tard.
+# Les autres robots ont des rythmes variables : au-dela de 24 h on alerte
+# sans bloquer le code retour.
 LOGS_CHAINES = (
-    ("refresh_cookie_chaine.log", 7.0, True),
+    ("refresh_cookie_chaine.log", 1.5, True),
     ("ventes_auto.log", 24.0, False),
     ("sniper.log", 24.0, False),
     ("tresorie.log", 24.0, False),
@@ -280,7 +329,7 @@ def verif_panneau():
 
 def verif_dashboard():
     print("  - dashboard (dashboard_data.js)")
-    age = _age_heures("dashboard_data.js")
+    age = _age_heures(_chemin("dashboard_data.js"))
     if age is None:
         w.log("site_verif", verif="dashboard", note="dashboard_data.js absent")
         verdict("✗", "dashboard_data.js absent : dashboard.py jamais lance ou casse")
@@ -297,7 +346,7 @@ def verif_dashboard():
 def verif_bdd():
     print("  - base bot.db (lecture seule)")
     try:
-        cnx = sqlite3.connect("file:bot.db?mode=ro", uri=True, timeout=3)
+        cnx = sqlite3.connect(_db_ro(), uri=True, timeout=3)
         n = cnx.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
         # colonnes critiques des proposals : les robots (panneau, ventes_auto)
         # les SELECT explicitement — une colonne absente casse _build_state
@@ -353,19 +402,19 @@ def verif_chaines():
     problemes = []
     ages = {}
     for fichier, max_h, bloquant in LOGS_CHAINES:
-        age = _age_heures(fichier)
+        age = _age_heures(_chemin(fichier))
         if age is None:
             continue   # log absent : robot jamais lance, pas une panne
         ages[fichier] = round(age, 2)
         if age > max_h:
             if bloquant:
                 w.log("site_verif", verif="chaine", log=fichier, age_h=round(age, 1),
-                      note=f"{fichier} muet depuis {round(age)} h : la chaine 6 h est morte")
+                      note=f"{fichier} muet depuis {round(age)} h : la chaine de maintenance est morte")
                 verdict("✗", f"{fichier} muet depuis {round(age)} h : chaine refresh_cookie morte")
                 problemes.append("chaine")
             else:
                 verdict("⚠", f"{fichier} muet depuis {round(age)} h (robot jamais lance ou en pause ?)")
-    manquants = [b for b in BATS_ESSENTIELS if not os.path.exists(b)]
+    manquants = [b for b in BATS_ESSENTIELS if not os.path.exists(_chemin(b))]
     if manquants:
         verdict("⚠", "scripts .bat absents : " + ", ".join(manquants))
     # watchdog anti-blocage (wiki_api.start_watchdog) : 1-2 kills = auto-reparation
@@ -375,7 +424,7 @@ def verif_chaines():
         import json as _json
         from datetime import datetime as _dt, timezone as _tz
         seuil = time.time() - 24 * 3600
-        with open("log.jsonl", encoding="utf-8") as f:
+        with open(_chemin("log.jsonl"), encoding="utf-8") as f:
             for ligne in f:
                 if "watchdog_kill" not in ligne:
                     continue
@@ -394,7 +443,7 @@ def verif_chaines():
     elif wd:
         verdict("✓", f"watchdog actif ({wd} auto-redemarrage(s) en 24 h, systeme auto-repare)")
     if not problemes:
-        verdict("✓", f"{len([f for f, _, _ in LOGS_CHAINES if _age_heures(f) is not None])} logs de "
+        verdict("✓", f"{len([f for f, _, _ in LOGS_CHAINES if _age_heures(_chemin(f)) is not None])} logs de "
                      f"chaines presents, refresh_cookie dans les temps")
     return problemes
 
@@ -403,16 +452,16 @@ def verif_blacklist():
     print("  - blacklist (protection anti-vente)")
     n_db = 0
     try:
-        cnx = sqlite3.connect("file:bot.db?mode=ro", uri=True, timeout=3)
+        cnx = sqlite3.connect(_db_ro(), uri=True, timeout=3)
         n_db = cnx.execute("SELECT count(*) FROM blacklist").fetchone()[0]
         cnx.close()
     except Exception:
         pass   # la table n'existe pas encore : verif_bdd l'aura deja signale
-    age = _age_heures("blacklist.txt")
+    age = _age_heures(_chemin("blacklist.txt"))
     n_fichier = 0
     if age is not None:
         try:
-            with open("blacklist.txt", encoding="utf-8-sig") as f:
+            with open(_chemin("blacklist.txt"), encoding="utf-8-sig") as f:
                 n_fichier = len([l for l in f.read().splitlines() if l.strip()])
         except OSError:
             pass
@@ -451,7 +500,7 @@ def verif_recoit_cookie():
 def verif_stats():
     print("  - stats_ever (cumuls du bot)")
     try:
-        cnx = sqlite3.connect("file:bot.db?mode=ro", uri=True, timeout=3)
+        cnx = sqlite3.connect(_db_ro(), uri=True, timeout=3)
         row = cnx.execute("SELECT jour FROM stats_ever ORDER BY jour DESC LIMIT 1").fetchone()
         cnx.close()
     except Exception:
@@ -466,7 +515,7 @@ def verif_stats():
     if row[0] not in (aujourdhui, hier):
         w.log("site_verif", verif="stats", dernier=row[0],
               note="snapshot stats_ever vieux de plus de 26 h : la chaine ne passe plus par stats_ever.py")
-        verdict("⚠", f"dernier snapshot stats du {row[0]} : la chaine 6 h doit relancer stats_ever.py")
+        verdict("⚠", f"dernier snapshot stats du {row[0]} : la chaine de maintenance doit relancer stats_ever.py")
         return None
     verdict("✓", f"snapshot du {row[0]} present")
     return None
@@ -580,6 +629,12 @@ def boucle(minutes):
     if handle is None:
         print("verifie_site boucle tourne deja (verrou OS).")
         return
+    # watchdog anti-blocage comme les robots (wiki_api.start_watchdog) : un
+    # read SSL peut rester suspendu des heures. Chaque tour logge au moins
+    # une fois (affiche_rapport ou l'except ci-dessous) -> calibrage doc
+    # wiki_api : ~3x la periode de boucle, plancher 30 min (tour complet
+    # pire cas ~4 min : 8 GET timeout 20 s + pauses humaines + locaux).
+    w.start_watchdog(max(30, int(round(minutes * 3))))
     print(f"Surveillance du site toutes les {minutes} min (arret : stop.txt ou Ctrl+C)")
     while not w.check_stop():
         print()

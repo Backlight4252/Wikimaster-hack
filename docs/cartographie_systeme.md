@@ -8,7 +8,7 @@ architecture du site réel. Sources : lecture directe du code (20 `.py`),
 
 ```text
 Firefox (cookie de session)
-   │  refresh_cookie.py (toutes les 90 min)
+   │  refresh_cookie.py (toutes les 45 min)
    ▼
 .env (WIKI_AUTH_TOKEN)
    │
@@ -42,7 +42,7 @@ panneau.py (interface web locale, PIN) + dashboard.py (legacy)
 
 | Module | Rôle | Écrit dans |
 |---|---|---|
-| `refresh_cookie.py` | Copie le cookie Firefox → `.env` (toutes les 90 min) | .env |
+| `refresh_cookie.py` | Copie le cookie Firefox → `.env` (toutes les 45 min) | .env |
 | `historique_prix.py` | Phase A : price-history par carte (lecture seule, reprenable) | price_history, price_probe |
 | `sales_from_history.py` | Phase B : price_history → sales_cache (moyennes hebdo, marquées) | sales_cache |
 | `entrainer_modele.py` | Phase C : modèle hédonique, validation temporelle 80/20 | hedonic_model |
@@ -99,7 +99,7 @@ manquante au comptage initial (`app_kv`, vide) a été ajoutée avec les 5 autre
 1. Verrou OS (`msvcrt`) + `lanceur.lock`/`demarre.lock` → un seul lanceur possible
 2. Chaîne initiale : refresh_cookie → historique_prix → sales_from_history → entrainer_modele → flip_scan → analyse_horaire
 3. Lancement des 6 robots (pythonw, un `.log` chacun)
-4. Surveillance : relance si crash (MAX_CRASH = 3), « relance lente » si module trop lent, refresh cookie toutes les 90 min
+4. Surveillance : relance si crash (MAX_CRASH = 3), « relance lente » si module trop lent, refresh cookie toutes les 45 min
 5. PC maintenu éveillé (`SetThreadExecutionState`), arrêt : `arrete_tout.py`
 
 ## 6. Sécurité (3 niveaux)
@@ -116,7 +116,7 @@ www.wiki-masters.com  = Next.js (turbopack), 4 pages publiques : /, /login, /sig
         │               tout le reste de l'app est derrière le login (client-side)
         ▼
 Supabase (cyrxjeppjqsxxjayfrur.supabase.co)
-   auth : cookie sb-…-auth-token (celui que refresh_cookie.py copie, ~2 h de vie)
+   auth : cookie sb-…-auth-token (celui que refresh_cookie.py copie ; le token extrait vit 40-60 min, mesuré le 07/12)
    REST : /rest/v1/rpc/get_my_profile
         │
         ▼

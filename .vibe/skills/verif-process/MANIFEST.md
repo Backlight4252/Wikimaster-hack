@@ -81,7 +81,7 @@
 
 | Script | Rôle | Preuve de fin saine | Durée de référence | Spécifique |
 |---|---|---|---|---|
-| refresh_cookie.py | renouvelle cookie/token | lanceur.log `chaine : refresh_cookie.py termine` ; log bloquant 7 h | < 1 min (souvent < 30 s) | échec = session KO partout ; refresh périodique 45 min séparé (tokens vécus 40-60 min mesurés le 07/12, l ancien 90 min laissait des fenêtres expirées) ; si Firefox est fermé, « cookies trouves : AUCUN » = dégradé jusqu à un cookie frais (userscript) |
+| refresh_cookie.py | renouvelle cookie/token | lanceur.log `chaine : refresh_cookie.py termine` ; log bloquant 1,5 h (2 cycles du refresh périodique 45 min manqués ; ancien seuil 7 h levé 09/12, cf. ligne verifie_site OUTILS MANUELS) | < 1 min (souvent < 30 s) | échec = session KO partout ; refresh périodique 45 min séparé (tokens vécus 40-60 min mesurés le 07/12, l ancien 90 min laissait des fenêtres expirées) ; si Firefox est fermé, « cookies trouves : AUCUN » = dégradé jusqu à un cookie frais (userscript) |
 | historique_prix.py | sondes prix | lanceur.log `historique_prix.py termine` ; progression `history_probe done=N total=334` (~1 sonde / 4 s) dans historique_prix_chaine.log | **5-25 min selon volume** (21.8 min le 07/12 soir, ~6 min le matin) — le plus long, la chaîne PARAÎT bloquée pendant ce temps : normal | dérive > 2× référence = réseau/SSL ; py-spy pour confirmer qu'il progresse ; nb de sondes VARIABLE selon collection et santé session de la journée (334 au 06/12, 45 au 07/12 — session morte jusqu'à 21 h) ; `history_stopped done=0` = session site KO, pas un bug du script |
 | sales_from_history.py | ventes → db | lanceur.log `sales_from_history.py termine` | ~5 s | sort des lignes `est= conf=` par carte (échantillon) |
 | entrainer_modele.py | modèle prix (lib modele_prix2) | lanceur.log `entrainer_modele.py termine` | ~0-5 s — SKIP fréquent : « pas assez de ventes pour entrainer (min 25) » = sain | s'activera seul vers ~25 ventes/30 j |
@@ -112,7 +112,20 @@ verifie_site.py (le vérou sanitaire lui-même — 08/12 soir : dict `CONSEILS`
 complété de la clé "watchdog", le BILAN n'affiche plus « - watchdog : » vide
 quand l'alerte sort ; gardé par `TestBilanConseils` : toute alerte littérale
 `problemes.append("…")` doit avoir un conseil non vide ; BILAN « tout sain » +
-code 0 revérifié après patch), backtest_prix.py, nettoie_har.py
+code 0 revérifié après patch ; 09/12 passe M1-M4 : recharge .env en boucle
+corrigé — get_simple() pose `_AUTH_KO_TS` sur 401 (sans ça `auth_ko_recent()`
+restait faux et le `recharge_env()` de `boucle()` ne s'exécutait jamais :
+.env jamais relu, 401 répétés en boucle même après un refresh_cookie ; même
+convention qu'api_get wiki_api.py:498) ; sortie UTF-8 forcée `_sortie_utf8()`
+(hors console cp1252 levait UnicodeEncodeError sur ✓/✗/⚠ et tuait la vérif) ;
+chemins ancrés à RACINE via `_chemin`/`_db_ro` (l'URI sqlite lecture seule
+exige des /) — indépendants du CWD ; 429 loggé `rate_limited` + statut
+inattendu `http_unexpected` (site, session, endpoints) ; `boucle()` sous
+watchdog `start_watchdog(max(30, minutes*3))` (un read SSL peut rester
+suspendu des heures ; plancher 30 min, ~3× la période) ; seuil refresh_cookie
+7 h → 1,5 h bloquant (`LOGS_CHAINES` : 2 cycles du refresh périodique 45 min
+manqués ; l'ancien 7 h datait de l'époque « chaîne toutes les 6 h », alerte
+~9 cycles trop tard) ; suite de tests 84 → 91), backtest_prix.py, nettoie_har.py
 (canonique = RACINE — la copie `outils/nettoie_har.py` est un résidu obsolète
 du 02/12, variante sortie .txt : ne pas l'utiliser ; 08/12 nuit : le script
 gère AUSSI les exports console Firefox `console-export-*.log` — scrub texte
