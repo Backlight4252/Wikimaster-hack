@@ -112,7 +112,14 @@ verifie_site.py (le vérou sanitaire lui-même — 08/12 soir : dict `CONSEILS`
 complété de la clé "watchdog", le BILAN n'affiche plus « - watchdog : » vide
 quand l'alerte sort ; gardé par `TestBilanConseils` : toute alerte littérale
 `problemes.append("…")` doit avoir un conseil non vide ; BILAN « tout sain » +
-code 0 revérifié après patch), backtest_prix.py, nettoie_har.py,
+code 0 revérifié après patch), backtest_prix.py, nettoie_har.py
+(canonique = RACINE — la copie `outils/nettoie_har.py` est un résidu obsolète
+du 02/12, variante sortie .txt : ne pas l'utiliser ; 08/12 nuit : le script
+gère AUSSI les exports console Firefox `console-export-*.log` — scrub texte
+cookies sb-*/JWT/paramètres d'URL sensibles -> X + CLEAN en LF ; convention
+d'archive `_RAW` = brut CRLF scrube (jAMAIS de secret en clair, même en RAW)
++ `_CLEAN` = LF, dans `archive/<date>/captures/` ; aucun test verifie_site
+nécessaire — outil manuel),
 transferts.py, arrete_tout.py, arrete_dashboard.py,
 test_userscript.js + test_chaine_cookie.py (08/12 nuit : régression de
 l'userscript v2.7 — harnais navigateur simulé 9 checks ; chaîne

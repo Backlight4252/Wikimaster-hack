@@ -38,3 +38,6 @@ archive/
 A reprendre/audits/*.png
 A reprendre/audits/*.docx
 A reprendre/audits/*_results.json
+
+# captures XHR runtime (les bots y ecrivent en continu)
+xhr_captures.jsonl
