@@ -3,6 +3,7 @@ DRY_RUN (defaut) : aucun POST. Pour activer : WIKI_DRY_RUN=0 ET WIKI_ALLOW_WRITE
 Securite anti-double-depense : un POST dont le resultat est incertain
 (__sent__=True : timeout, erreur reseau apres envoi) n'est JAMAIS rejoue.
 Le robot passe en etat 'uncertain' persistant et attend une verification humaine."""
+import os
 import random
 import time
 
@@ -14,6 +15,17 @@ from wiki_api import (ALLOW_WRITES, DRY_RUN, _AUTH_KO_TS, api_get, api_post,
 PACK_EVERY = 10 * 60
 PACK_JITTER = 90
 REGEN_MAX_WAIT = 1200
+PAUSE_FILE = "pause_packs.txt"
+
+
+def en_pause():
+    """Pause SURGIQUE de ce robot seulement (retrait du fichier = reprise).
+
+    Contrairement a stop.txt (global : le lanceur arrete tous les robots et
+    le supprime), ce fichier ne suspend que l'ouverture de packs : pose-le
+    pendant une fenetre anti-bot du site, retire-le pour reprendre.
+    """
+    return os.path.exists(PAUSE_FILE)
 
 
 def _regen_wait(iso):
@@ -66,7 +78,7 @@ def open_packs(db, session):
     if res.get("error") or res.get("message"):
         detail = str(res)
         if "human" in detail.lower() or "captcha" in detail.lower() or "anti-bot" in detail.lower():
-            log("pack_human_check", detail=detail[:120])
+            log("pack_human_check", detail=detail[:800])
             return "human_check", None
         log("pack_none_available", detail=detail[:120])
         return "none", res.get("next_regen_at")
@@ -139,6 +151,7 @@ def main():
     db = connect_db()
     session = make_session()
     _recree_ts = [0.0]
+    _pause_logue = [False]
     mode = "ECRITURES AUTORISEES" if ALLOW_WRITES else "DRY_RUN (aucune ouverture reelle)"
     print(f"=== Packs auto - {mode} ===")
     bal = api_get(session, "/api/wikibidous")
@@ -147,7 +160,11 @@ def main():
         return
     log("session_ok", balance=bal.get("balance"))
     try:
-        if not DRY_RUN:
+        if en_pause():
+            print("pause_packs.txt present : aucune ouverture de pack "
+                  "(retirer le fichier pour reprendre).")
+            log("pause_packs", note="pause au lancement : vidage ignore")
+        elif not DRY_RUN:
             print("Vidage de tous les packs disponibles au lancement...")
             drain_packs(db, session)
         while True:
@@ -166,6 +183,12 @@ def main():
                 session = make_session()
             if check_stop():
                 log("stopped", note="stop.txt : robot en pause")
+                continue
+            if en_pause():
+                if not _pause_logue[0]:
+                    log("pause_packs", note="pause_packs.txt : ouverture "
+                        "suspendue (retrait du fichier = reprise)")
+                    _pause_logue[0] = True
                 continue
             if not DRY_RUN:
                 drain_packs(db, session)

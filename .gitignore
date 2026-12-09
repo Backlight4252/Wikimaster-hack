@@ -41,3 +41,4 @@ A reprendre/audits/*_results.json
 
 # captures XHR runtime (les bots y ecrivent en continu)
 xhr_captures.jsonl
+pause_packs.txt
