@@ -1,0 +1,59 @@
+{
+  "type": "pause_antibot",
+  "version": 1,
+  "motif": "Blocage anti-bot wiki-masters.com (pack_human_check / Turnstile) pose le 2026-12-08 22:47, auto-entretenu (verdict auditeur-blocage-pack : BLOCAGE ACTIF) : packs_auto en crash-loop sur POST /packs/open, ventes_auto re-POST ~1/90s (17:47-17:52Z) car ses 19 proposals pending re-arment la file.",
+  "decision_utilisateur": "Pause TOTALE des robots frappant l'API wiki-masters.com. ZERO trafic POST pendant la pause - seulement les GET de session normaux.",
+  "posee_le": "2026-12-09T18:59:13 (heure locale du poste bot, cf. lanceur.log)",
+  "reprise": "REPORTÉE jusqu'à nouvelle consigne du pilote (durée initiale 2h30 annulée). Reprise prévue 2026-12-10 ~19:00 via loop cron du pilote, APRÈS confirmation GET-only du déblocage. packs_auto : PAS de reprise tant que le blocage dure.",
+  "robots_arretes": [
+    {"script": "demarre_tout.py", "role": "lanceur (superviseur, relances, chaîne 6h, refresh cookie 45 min)", "pid_avant": 7804, "arret": "python arrete_tout.py -> stop.txt -> sortie propre 18:59:13", "relance_habituelle": ".\\demarre_tout.bat"},
+    {"script": "analyse_marche.py", "pid_avant": 21632, "arret": "terminate() lanceur (protocole stop.txt)", "relance_habituelle": "bouton Relancer du panneau, ou .\\demarre_tout.bat, ou manuel : \"C:\\Users\\utilisateur\\AppData\\Local\\Programs\\Python\\Python313\\pythonw.exe\" analyse_marche.py (cwd racine, stdout >> analyse_marche.log)"},
+    {"script": "packs_auto.py", "pid_avant": 7052, "arret": "taskkill /F /PID 7052 ~19:00 - instance FILLE DU PANNEAU (relancée 2x à 18:44:35, non suivie par le lanceur) ; mécanisme identique à panneau.action_robot ; dernier état : drain_stopped_human_check (pause propre captcha)", "relance_habituelle": "NE PAS RELANCER tant que le blocage dure (consigne pilote). À la reprise : bouton panneau ou .\\demarre_tout.bat seulement si déblocage confirmé (crash-loop 18:45-18:57 dans lanceur.log : à surveiller)"},
+    {"script": "ventes_auto.py", "pid_avant": 15556, "arret": "terminate() lanceur (protocole stop.txt), AVANT le kill packs_auto", "relance_habituelle": "NE PAS RELANCER tant que le blocage dure. NB : les 19 proposals pending en bot.db ré-armeront la file au redémarrage -> re-POST immédiat ~1/90s si relancée trop tôt"},
+    {"script": "sniper.py", "pid_avant": 20492, "arret": "sortie gracieuse native (sniper_stopped note=stop.txt)", "relance_habituelle": "bouton Relancer du panneau, ou .\\demarre_tout.bat, ou manuel : \"C:\\Users\\utilisateur\\AppData\\Local\\Programs\\Python\\Python313\\pythonw.exe\" sniper.py (cwd racine, stdout >> sniper.log)"},
+    {"script": "tresorie.py", "pid_avant": 17492, "arret": "sortie gracieuse native (tresorie_stopped note=stop.txt)", "relance_habituelle": "bouton Relancer du panneau, ou .\\demarre_tout.bat, ou manuel : \"C:\\Users\\utilisateur\\AppData\\Local\\Programs\\Python\\Python313\\pythonw.exe\" tresorie.py (cwd racine, stdout >> tresorie.log)"},
+    {"script": "recoit_cookie.py", "pid_avant": 21860, "arret": "terminate() lanceur, puis RELANCÉ standalone (voir services_conserves)", "relance_habituelle": "lancé par .\\demarre_tout.bat ; en pause : instance standalone pid 1088"},
+    {"script": "dashboard.py", "pid_avant": 15804, "arret": "terminate() lanceur, puis RELANCÉ standalone (voir services_conserves)", "relance_habituelle": "lancé par .\\demarre_tout.bat ; en pause : instance standalone pid 20924"}
+  ],
+  "services_conserves": [
+    {"script": "panneau.py", "pid": 10868, "port": 8765, "note": "jamais arrêté. Fond = GET uniquement (wikibidous/marketplace ~20 s, my-collection /10 min). AUCUN POST automatique. NE PAS CLIQUER : Ouvrir un paquet (POST /packs/open), Valider/Express vente (POST), Annuler enchère (DELETE)."},
+    {"script": "recoit_cookie.py", "pid": 1088, "port": 8766, "note": "relancé standalone ~19:00 (réplique exacte de lancer_robot : pythonw, cwd racine, stdout >> recoit_cookie.log, CREATE_NO_WINDOW) pour recevoir les cookies du userscript pendant la pause. Instance unique (verrou OS locks/recoit_cookie.lock). Ne frappe PAS le site."},
+    {"script": "dashboard.py", "pid": 20924, "port": null, "note": "relancé standalone (fichiers dashboard_data.js + dashboard.html, AUCUN port). À la reprise, l'instance du lanceur le remplace TOUT SEUL (tuer_precedent sur dashboard.lock). MAX_VIE=12 h : au-delà, il s'arrête seul, sans risque."}
+  ],
+  "arrets_annexes": [
+    "chaîne 6h (refresh_cookie, historique_prix, sales_from_history, entrainer_modele, flip_scan, analyse_horaire, stats_ever) : plus planifiée (lanceur arrêté) ; aucune chaîne en cours à l'arrêt (dernière : 14:28)",
+    "refresh_cookie périodique 45 min : arrêté avec le lanceur (dernier code 0 à 18:58:13)",
+    "aucune instance verifie_site.py en cours (verifie_site.lock = résidu du 07/12, pid 980 inexistant)"
+  ],
+  "procedure_reprise": {
+    "prealable_obligatoire": "Confirmer le déblocage AVANT toute relance : python verifie_site.py (code 0, session OK, pas de human_check) - GET uniquement, sans danger pendant la pause.",
+    "si_blocage_leve": [
+      "1. taskkill /F /PID 1088   (arrêter le recoit_cookie standalone ; écritures .env atomiques, sans risque)",
+      "2. .\\demarre_tout.bat   (adopte le panneau 8765, remplace le dashboard standalone tout seul, relance chaîne puis les 8 robots dont packs_auto et ventes_auto)",
+      "3. Contrôle : python verifie_site.py rapide ; tail lanceur.log (lignes 'lancement' x8) ; GET /etat 8765 et 8766 ; packs_auto.log sans pack_human_check"
+    ],
+    "si_blocage_pas_leve": [
+      "1. NE PAS lancer .\\demarre_tout.bat (relancerait packs_auto ET ventes_auto : re-POST immédiat)",
+      "2. Relance partielle possible (analyse_marche / sniper / tresorie, GET only) via la commande manuelle ci-dessous, puis repos de la pause",
+      "3. Escalade au pilote avec verifie_site.py en pièce"
+    ],
+    "commande_robot_manuel": "cd C:\\Users\\utilisateur\\wikimasters-bot && \"C:\\Users\\utilisateur\\AppData\\Local\\Programs\\Python\\Python313\\pythonw.exe\" <script>.py   (stdout >> <script>.log ; équivalent au bouton Relancer du panneau)"
+  },
+  "verification_post_pause": {
+    "horodatage": "2026-12-09T19:01:17",
+    "processus_python_restants": ["panneau.py 10868", "recoit_cookie.py 1088", "dashboard.py 20924"],
+    "robots_restants": "AUCUN",
+    "port_8765": "GET / -> HTTP 200",
+    "port_8766": "GET /etat -> HTTP 200",
+    "dashboard_data.js": "régénéré en continu (19:01:11 -> 19:01:17)",
+    "demarre.lock": "supprimé par le lanceur (sortie propre)",
+    "lanceur.log": "figé sur 'stop demande : robots arretes (panneau laisse tourner)' 18:59:13 - aucune relance ensuite (re-contrôlé ~19:02)",
+    "locks": "conservés, jamais supprimés ; locks/recoit_cookie.lock = verrou OS actif du standalone 1088 ; dashboard.lock = 20924"
+  },
+  "notes_securite": [
+    ".env jamais lu (ni valeurs, ni PANEL_PIN) - aucune action panneau nécessitant le PIN utilisée",
+    "aucune suppression de lock, aucun rm, aucun reset",
+    "kill direct limité au seul packs_auto PID 7052 (instance hors lanceur, pythonw sans gestion de signal, mécanisme identique au robot_stop du panneau)",
+    "aucune reprise programmée : elle attend la consigne du pilote"
+  ]
+}

@@ -1,8 +1,8 @@
-# Userscript « garde-session, captcha & déblocage paquet » (v2.7)
+# Userscript « garde-session, captcha & déblocage paquet » (v2.9)
 
-Fichier : `docs/wikimasters_garde_session.user.js` (v2.7, 08/12/2026).
+Fichier : `docs/wikimasters_garde_session.user.js` (v2.9, 09/12/2026).
 Tests de régression : `node outils/test_userscript.js docs/wikimasters_garde_session.user.js`
-(harnais navigateur simulé, 9 checks, aucun réseau) et
+(harnais navigateur simulé, 15 checks S1-S7, aucun réseau) et
 `python outils/test_chaine_cookie.py` (chaîne complète en isolé, voir plus bas).
 
 ## Principe (garde-session)
@@ -21,13 +21,10 @@ DANS un onglet ouvert sur wiki-masters.com (à laisser ouvert, épinglé) et :
 3. **Alerte captcha** : toutes les 60 s, l'état est demandé à l'écouteur local
    (`recoit_cookie.py`, port 8766). Dès qu'un captcha « packs » ou « vente »
    est en pause côté robots : **bip + notification Windows + titre d'onglet** 🤖.
-4. **Déblocage du domaine « packs »** : sur captcha packs, le script clique le
-   VRAI bouton « ouvrir un paquet » du site pour faire apparaître le widget
-   Turnstile — c'est **TOI qui le résous** ; le script détecte le succès
-   (POST 200 capturé ou modale paquet ouverte), fait défiler les cartes
-   (flèche, max 40, garde-fou), clique Continuer puis envoie le cookie frais.
-   Réponse « plus de paquets disponibles » = le script n'insiste pas et te
-   prévient. Chaque déblocage ouvre UN vrai paquet (wb dépensés).
+4. **Captcha « packs » / « vente »** : flux packs/open retiré en v2.9 (blocage
+   anti-bot 08-09/12) ; le userscript ne fait plus qu'alerter (bip+notification)
+   et fournir le cookie. Le captcha se résout à la main : le POST
+   `/api/packs/open` ne part que du bouton du site, jamais du script.
 5. **Capture des POST de l'API** (v2.5, diagnostic) : les POST du site sont
    wrappés et poussés à l'écouteur → `xhr_captures.jsonl`. Fichier accessoire,
    la réception de cookie n'en dépend pas.
@@ -45,8 +42,8 @@ DANS un onglet ouvert sur wiki-masters.com (à laisser ouvert, épinglé) et :
 2. Icône Tampermonkey → ouvrir le script « garde-session » existant ou
    **Créer un nouveau script**.
 3. Remplacer TOUT le contenu par le fichier
-   `docs/wikimasters_garde_session.user.js` (**v2.7** — vérifier la ligne
-   `// @version 2.7` en tête du fichier), puis **Ctrl+S**. Tampermonkey
+   `docs/wikimasters_garde_session.user.js` (**v2.8** — vérifier la ligne
+   `// @version 2.8` en tête du fichier), puis **Ctrl+S**. Tampermonkey
    demandera d'autoriser l'accès à `127.0.0.1` et `www.wiki-masters.com` :
    accepter.
 4. Ouvrir un onglet https://www.wiki-masters.com/ et **le laisser ouvert**
@@ -55,7 +52,12 @@ DANS un onglet ouvert sur wiki-masters.com (à laisser ouvert, épinglé) et :
    `[WM-garde] cookie envoyé (document.cookie, N morceau(x)) → 200 …`
    dans les **3 secondes** suivant le chargement de la page.
 
-## Comportement (v2.7 — envoi du cookie réparé)
+## Comportement (v2.8 — capture immédiate packs/human-check)
+
+v2.8 (09/12/2026) : les POST `/api/packs/open` et `/api/human-check` capturés partent
+IMMÉDIATEMENT vers l écouteur (avant : tampon vidé seulement à 8 entrées ou 10 s après
+chargement — le diagnostic captcha mourait en mémoire) + vidage périodique toutes les 20 s.
+Toujours vrai en v2.9 ; le flux packs/open automatique, lui, est retiré (voir Principe §4).
 
 **Cause du bug (v2.2-v2.6)** : le cookie n'était tiré QUE des en-têtes
 Set-Cookie d'une réponse du site — le serveur ne renvoie Set-Cookie que dans
@@ -116,6 +118,7 @@ Côté PC :
 
 ## Menu Tampermonkey
 
-- **WM : tester le flux paquet maintenant** — déclenche manuellement le flux
-  captcha/paquet (utile pour tester sans attendre un captcha réel).
 - **WM : voir les logs de la nuit (captcha/session)** — résumé des alertes.
+
+(L'entrée « WM : tester le flux paquet maintenant » est retirée en v2.9 avec
+le flux packs/open.)
