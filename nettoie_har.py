@@ -5,6 +5,18 @@ URL_SECRET = re.compile(r"([?&](?:token|apikey|access_token|key|api_key|auth)=)[
 HEADERS_SENSIBLES = ("cookie", "auth", "token", "key", "session", "jwt")
 # cookies de session (texte console : « sb-xxx-auth-token.0=valeur »)
 COOKIE_SB = re.compile(r"(sb-[A-Za-z0-9_\-]+(?:\.\d)?=)[^;\"'\s\\]{20,}")
+# champs JSON sensibles dans les corps POST (login.awp : identifiant/motdepasse/cn/cv…)
+CHAMPS_SENSIBLES = re.compile(
+    r"(\"(?:motdepasse|mot_de_passe|password|passwd|identifiant|username|"
+    r"login|cn|cv|secret|reponseSecrete|questionSecrete|fa)\"\s*:\s*)\"[^\"]*\"")
+# variante double-échappée (fragments JSON dans postData.params[].name Firefox)
+CHAMPS_SENSIBLES_ECHAP = re.compile(
+    r'(\\\"(?:motdepasse|mot_de_passe|password|passwd|identifiant|username|'
+    r'login|cn|cv|secret|reponseSecrete|questionSecrete|fa)\\\"\s*:\s*\\\")([^\\\"]*)')
+# variante pour FRAGMENTS de body coupés avant la quote fermante (params[].name)
+CHAMPS_SENSIBLES_FRAG = re.compile(
+    r'(\"(?:motdepasse|mot_de_passe|password|passwd|identifiant|username|'
+    r'login|cn|cv|secret|reponseSecrete|questionSecrete|fa)\"\s*:\s*\")[^\"]*')
 
 
 def scrub_texte(texte):
@@ -71,6 +83,22 @@ def nettoie(har_path):
                 if k2:
                     bloc["text"] = body2
                     n += k2
+            # champs sensibles (motdepasse, cn/cv…) : quelle que soit la taille
+            body3, k3 = CHAMPS_SENSIBLES.subn(r'\1"X"', body)
+            if k3:
+                bloc["text"] = body3
+                n += k3
+        # Firefox éclate parfois le body dans postData.params[].name
+        pd = req.get("postData") or {}
+        for p in pd.get("params", []):
+            for cle in ("name", "value"):
+                val = p.get(cle) or ""
+                val2, k4 = CHAMPS_SENSIBLES.subn(r'\1"X"', val)
+                val2, k5 = CHAMPS_SENSIBLES_ECHAP.subn(r'\1X', val2)
+                val2, k6 = CHAMPS_SENSIBLES_FRAG.subn(r'\1X', val2)
+                if k4 or k5 or k6:
+                    p[cle] = val2
+                    n += k4 + k5 + k6
     out = os.path.join(os.path.dirname(os.path.abspath(har_path)), "clean_" + os.path.basename(har_path))
     with open(out, "w", encoding="utf-8") as f:
         json.dump(j, f, ensure_ascii=False)
