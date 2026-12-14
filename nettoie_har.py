@@ -1,6 +1,9 @@
 import json, os, re, sys
 
 JWT = re.compile(r"eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")
+# filet large : tout fragment eyJ>=20 (tokens d'enjeu Cloudflare dans les URLs,
+# JWT tronques par les exports) - la verification finale n'admet AUCUN eyJ
+JWT_FRAG = re.compile(r"eyJ[A-Za-z0-9_\-]{20,}")
 URL_SECRET = re.compile(r"([?&](?:token|apikey|access_token|key|api_key|auth)=)[^&]+")
 HEADERS_SENSIBLES = ("cookie", "auth", "token", "key", "session", "jwt")
 # cookies de session (texte console : « sb-xxx-auth-token.0=valeur »)
@@ -27,6 +30,8 @@ def scrub_texte(texte):
     texte, k = COOKIE_SB.subn(r"\1X", texte)
     n += k
     texte, k = JWT.subn("X", texte)
+    n += k
+    texte, k = JWT_FRAG.subn("X", texte)
     n += k
     texte, k = URL_SECRET.subn(r"\1X", texte)
     n += k
