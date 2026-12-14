@@ -2,6 +2,8 @@
 
 Journal de session du projet (les plus récents en haut). Historique complet avant le 10/12 : myknowledge `journal` + coffre `50-Journal`.
 
+- **2026-12-14 (20 h 45)** — **Décision Tim : arrêt 7 jours complets** (au lieu des 48 h) : zéro POST vers wiki-masters.com, zéro relance de robot, du 14/12 20 h 30 au 21/12 soir. Cron de rappel posé (21/12 20 h : proposer à Tim le 1 seul trade test). Configurateur stack prévenu : écriture myknowledge classique + prévention de tous les projets (ne rien relancer). Userscript v3.0 toujours en préparation (dev-feature).
+
 - **2026-12-14 (20 h 30)** — **Sondage réel = 403 × 2** (POST /api/trades à la main dans le navigateur de Tim, 20:13:22 et 20:13:37 ; GET 200 autour) → **le flag est côté compte/serveur**. Preuve dans `archive/2026-12-14/captures/`. STOP POST total 48 h (retest pas avant le **16/12 soir**) : les ré-essais ré-arment la punition. Scrub `nettoie_har.py` renforcé (JWT_FRAG, 2 résiduels purgés, re-vérif 0). Captures archivées brut+clean dans `archive/2026-12-{09,10,14}/captures/`, racine propre. Userscript v3.0 goutte-à-goutte lancé chez dev-feature (zéro POST, mock uniquement) — prêt pour le jour du déblocage.
 
 - **2026-12-14 (20 h 15)** — Sondage bloqué par le tarpit : `transferts.py` (17 GET, simulation) ne finit pas en 20 min (2 tentatives stoppées, 0 POST envoyé) ; diagnostic `wiki_api` : les GET passent à ~1-2 min chacun (read SSL suspendu, cf. 07/12), `verifie_site.py` reste vert et rapide. Canal script ralenti mais pas flaggé → sondage bascule sur le geste navigateur de Tim (1 trade à la main) et l'égouttage des 488 sur l'userscript v3.0 (à valider). Snapshot vérifié : 488 restants (10 lots, 296 PC + 192 C), candidat test 7ae4ecbb Maupertuis (C).
